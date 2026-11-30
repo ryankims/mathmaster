@@ -27,4 +27,70 @@ body:has(.workspace-main) header{padding:8px 16px}
 body:has(.workspace-main) header strong{font-size:18px}
 body:has(.workspace-main) header button{padding:8px 12px}
 @media(max-width:750px){.student-workspace .split{grid-template-columns:minmax(0,1fr)}.student-workspace .diagram{max-height:230px}.student-workspace{padding:10px}.student-workspace .calculation-panel button{padding:8px 10px}}
-</style><script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script><script src="config.js"></script></head><body><header><strong>우리 반 수학 평가</strong><span id="user"></span></header><main id="app"></main><footer style="text-align:center;color:#60758a;font-size:12px;padding:12px">MathMaster · v0.6 · 공용 시험지 / 학생 계정 / 넓은 계산 공간</footer><script src="app-v6.js"></script></body></html>
+
+:root{--ink:#172b45;--muted:#61748a;--line:#dfe7f0;--blue:#245ac5;--blue-dark:#1947a2;--green:#13734d;--paper:#fff;--bg:#f3f6fb}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;line-height:1.5}
+header{background:#153451;padding:13px max(20px,calc((100% - 1190px)/2));gap:12px;min-height:64px}
+header .brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+header .brand-mark{display:grid;place-items:center;background:#e6efff;color:#1947a2;border-radius:10px;width:36px;height:36px;font-size:25px;font-weight:750}
+header .brand-copy{display:flex;flex-direction:column;line-height:1.2}
+header .brand-copy strong{font-size:20px;letter-spacing:-.6px}
+header .brand-copy small{font-size:11px;color:#d1dfef;margin-top:3px}
+#user{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+#user .identity{font-size:14px;color:#f4f7fc;font-weight:600}
+header button.secondary{background:#ffffff14;color:white;border:1px solid #ffffff30}
+header button.secondary:hover{background:#ffffff25}
+main{max-width:1240px;margin:24px auto;padding:0 18px}
+section,.panel{border-color:var(--line);border-radius:16px;box-shadow:0 2px 6px #213a5705}
+h1,h2,h3{letter-spacing:-.035em;line-height:1.35}
+h1{font-size:29px}h2{font-size:23px}h3{font-size:18px}
+button{background:var(--blue);border:1px solid transparent;border-radius:9px;min-height:40px;font-weight:650;font-size:14px;line-height:1.35;padding:10px 15px;margin:3px;transition:background .15s,border-color .15s,box-shadow .15s;white-space:nowrap}
+button:not(:disabled):hover{background:var(--blue-dark)}
+button.secondary{background:#edf3fa;color:#2f4c70;border-color:#e0e8f2}
+button.secondary:not(:disabled):hover{background:#dfeafa;border-color:#b8cce7}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #80aaff;outline-offset:2px}
+button:disabled{opacity:.42}
+input,textarea,select{font:inherit;color:var(--ink);border:1px solid #cdd9e8;border-radius:10px;padding:11px;background:white}
+input[type=file]{background:#f8faff;border:1px dashed #afc4df;padding:16px}
+input[type=file]::file-selector-button{border:0;border-radius:7px;background:#e5efff;color:#244d9a;padding:8px 12px;margin-right:10px;font:inherit;font-weight:600;cursor:pointer}
+.login{max-width:430px;margin:56px auto;padding:32px;box-shadow:0 12px 45px #18385e12}
+.login-mark{display:grid;place-items:center;width:60px;height:60px;border-radius:16px;background:#eaf1ff;color:#245ac5;font-size:38px;font-weight:750;margin-bottom:18px}
+.login h1{margin-bottom:8px}.login p{color:var(--muted);margin-bottom:24px}.login button{width:100%;margin:6px 0 0;min-height:46px}.login input{min-height:44px}
+.dashboard{background:transparent;border:0;box-shadow:none;padding:0}
+.dashboard-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.dashboard-top h1{margin:4px 0 6px;font-size:30px}.dashboard-top p{margin:0;color:var(--muted);font-size:14px}
+.dashboard-top .eyebrow{font-size:11px;letter-spacing:.13em;font-weight:750;color:#4265a3}
+.dashboard-actions,.exam-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dashboard-actions button,.exam-actions button{margin:0}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:24px}
+.metric{background:white;border:1px solid var(--line);border-radius:13px;padding:14px 18px;display:flex;flex-direction:column;gap:5px}
+.metric span{font-size:13px;color:var(--muted);font-weight:600}.metric strong{font-size:28px;line-height:1.2;font-variant-numeric:tabular-nums}
+.metric.live strong{color:var(--green)}
+.list-heading{display:flex;justify-content:space-between;align-items:center;margin:0 0 10px}
+.list-heading h2{font-size:18px;margin:0}.list-heading span{font-size:13px;color:var(--muted)}
+.exam-list{display:grid;gap:9px}
+.exam-card{display:flex;align-items:center;gap:13px;background:white;border:1px solid var(--line);border-radius:13px;padding:13px 15px;min-height:82px}
+.exam-symbol{display:grid;place-items:center;flex:0 0 40px;height:44px;border-radius:9px;background:#edf3ff;color:#3e63ac;font-size:25px;font-weight:650}
+.exam-info{min-width:0;flex:1}.exam-info>strong{font-size:16px;overflow-wrap:anywhere;display:block}
+.exam-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:5px}
+.state-pill{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:3px 9px;font-size:12px;font-weight:650;line-height:1.4}
+.state-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.state-live{background:#e7f6ee;color:#126d46}.state-idle{background:#edf1f6;color:#5b6c80}.state-done{background:#e9effe;color:#345aa2}.state-closing{background:#fff1d6;color:#85590c}
+.exam-actions button{min-width:62px}.deploy-button{background:#245ac5}.pause-button.secondary{background:#fff4dc;color:#825707;border-color:#efddb1}.pause-button.secondary:not(:disabled):hover{background:#ffebc1}
+.finish-button{background:#fff0e9;color:#9b4026;border-color:#f0c8b6}.finish-button:not(:disabled):hover{background:#fce2d7}
+.danger-button{background:white;color:#a52e3c;border-color:#edd1d6}.danger-button:not(:disabled):hover{background:#fff0f2;border-color:#dbaab4}
+.empty-state{background:white;border:1px dashed #cbd9e9;border-radius:14px;text-align:center;padding:40px 16px;color:var(--muted)}.empty-state strong{color:var(--ink)}.empty-state p{margin:5px 0 0}
+table{font-size:14px}th{background:#f0f4fa;color:#405979;font-weight:650}td,th{border-bottom:1px solid var(--line);padding:12px 9px}tr:nth-child(even) td{background:#f9fbfd}
+.results{gap:8px;margin:15px 0}.result.review-result{min-height:64px;border-radius:12px;padding:12px 16px;font-size:21px}
+.review-result.ok{background:#f0faf4;color:#087b45;border-color:#cfe8d9}.review-result.bad{background:#fff5f6;color:#b52b36;border-color:#f0d6da}.review-result:hover,.review-result:focus-visible{background:#eaf0fc;border-color:#6b91d8}
+.student-workspace{box-shadow:none;border-radius:12px}.student-workspace .split>.panel{border-radius:12px}
+.student-workspace .tabs button{min-height:38px;border:1px solid #dce5f0}.student-workspace .tabs .active{background:#245ac5;color:#fff;border-color:#245ac5}
+.student-workspace .tabs .done{box-shadow:inset 0 -3px #53b58a}
+.student-workspace .paper{background-image:linear-gradient(#e8eef7 1px,transparent 1px),linear-gradient(90deg,#e8eef7 1px,transparent 1px);background-size:24px 24px}
+.pen-tools{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0 7px}.pen-tools button{margin:0}.pen-tools .tool-selected{background:#245ac5;color:white;border-color:#245ac5}
+.pen-tools .tool-selected:not(:disabled):hover{background:#1947a2;color:white}
+.exam-footer{padding-top:8px;border-top:1px solid var(--line)}
+.exam-footer button{min-height:40px}
+#status{font-size:12px;color:#426b57;background:#edf6f0;padding:5px 9px;border-radius:7px}
+@media(max-width:750px){header{padding:9px 12px}header .brand-copy small{display:none}header .brand-copy strong{font-size:17px}#user{gap:4px}#user .identity{font-size:12px}main{padding:0 10px;margin:15px auto}.dashboard-top{margin-bottom:14px}.dashboard-top h1{font-size:25px}.metric{padding:10px 12px}.metric strong{font-size:23px}.exam-card{flex-wrap:wrap;gap:9px;padding:12px}.exam-actions{flex:0 0 100%;justify-content:flex-end}.exam-symbol{flex-basis:34px;height:36px}.exam-info>strong{font-size:15px}.dashboard-actions button{padding:9px 12px}}
+</style><script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script><script src="config.js"></script></head><body><header><div class="brand"><span class="brand-mark" aria-hidden="true">∑</span><span class="brand-copy"><strong>MathMaster</strong><small>우리 반 수학 평가</small></span></div><span id="user"></span></header><main id="app"></main><footer style="text-align:center;color:#60758a;font-size:12px;padding:12px">MathMaster · v0.7</footer><script src="app-v7.js"></script></body></html>

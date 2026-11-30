@@ -1,0 +1,204 @@
+'use strict';
+const $=s=>document.querySelector(s), el=(tag,txt)=>{let e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e;}, app=$('#app');
+const cfg=window.MA_CONFIG||{};let session=null,exam=null,eid=null,work=[],index=0,timer=null,pending=Promise.resolve(),view=0,draw=null,dirty=false,closing=false,statusBusy=false,teacherRefresh=null;
+function button(text,fn,secondary=false){let b=el('button',text);b.type='button';if(secondary)b.className='secondary';b.onclick=async()=>{try{await fn();}catch(e){alert(e.message||e);}};return b;}
+function section(parent=app){let s=el('section');parent.append(s);return s;}function field(parent,label,value='',type='text'){let l=el('label',label),i=el('input');i.type=type;i.value=value;parent.append(l,i);return i;}function clear(){clearTimeout(teacherRefresh);app.classList.remove('workspace-main');app.replaceChildren();view++;}function showError(e){alert(e.message||e);}
+async function rpc(name,args={}){if(!cfg.url||!cfg.anonKey)throw Error('Supabase 설정이 필요합니다. README를 참고하세요.');let r=await fetch(cfg.url.replace(/\/$/,'')+'/rest/v1/rpc/ma_'+name,{method:'POST',headers:{apikey:cfg.anonKey,'Content-Type':'application/json'},body:JSON.stringify(args)});let data=await r.json().catch(()=>null);if(!r.ok)throw Error(data?.message||'서버 연결 오류');return data;}
+function call(name,args={}){return rpc(name,{t:session.token,...args});}
+function login(){clear();$('#user').replaceChildren();let s=section();s.className='login';let mark=el('div','∑');mark.className='login-mark';s.append(mark,el('h1','MathMaster'),el('p','우리 반 수학 평가 · 발급받은 계정으로 로그인하세요.'));let id=field(s,'아이디'),pw=field(s,'비밀번호','','password');let b=button('로그인',async()=>{let auth=await rpc('login',{p_login:id.value,p_password:pw.value});if(auth.error)throw Error(auth.error);session={...auth,login:id.value.trim().toLowerCase()};sessionStorage.setItem('ma_session',JSON.stringify(session));await home();});s.append(b);pw.onkeydown=e=>{if(e.key==='Enter')b.click();};if(!cfg.url)s.append(el('p','초기 설정 전입니다. config.js에 Supabase 프로젝트 정보를 입력하세요.'));}
+async function home(){
+  if(dirty&&exam)await save(false);exam=null;clear();
+  let u=$('#user'),identity=el('span',session.name);identity.className='identity';
+  u.replaceChildren(identity,button('로그아웃',async()=>{if(dirty&&exam)await save(false);await call('logout');sessionStorage.removeItem('ma_session');session=null;login();},true));
+  const teacher=session.role==='teacher',s=section();s.classList.add('dashboard');
+  const top=el('div');top.className='dashboard-top';const intro=el('div');
+  let kicker=el('p',teacher?'TEACHER WORKSPACE':'STUDENT WORKSPACE');kicker.className='eyebrow';
+  intro.append(kicker,el('h1',teacher?'평가 관리':'나의 수학 평가'),el('p',teacher?'공용 시험지를 관리하고 우리 반에 배포하세요.':'배포된 평가에 응시하고 내가 푼 문제를 확인하세요.'));
+  top.append(intro);
+  if(teacher){let tools=el('div');tools.className='dashboard-actions';tools.append(button('시험지 등록',upload),button('학생 계정 관리',studentRoster,true));top.append(tools);}s.append(top);
+  const loading=el('p','평가 목록을 불러오는 중…');loading.className='muted';s.append(loading);
+  const currentView=view;let list=await call('list');if(view!==currentView)return;loading.remove();
+  list.sort((a,b)=>String(a.title).localeCompare(String(b.title),'ko',{numeric:true,sensitivity:'base'}));
+  let metrics=el('div');metrics.className='metrics';
+  const stats=teacher?[['전체 시험지',list.length,'neutral'],['배포 중',list.filter(e=>e.distributed&&!e.closing_at).length,'live'],['종료',list.filter(e=>e.ended_at).length,'neutral']]:[['전체 평가',list.length,'neutral'],['응시 가능',list.filter(e=>!e.submitted).length,'live'],['제출 완료',list.filter(e=>e.submitted).length,'neutral']];
+  stats.forEach(([label,count,style])=>{let item=el('div');item.className='metric '+style;item.append(el('span',label),el('strong',String(count)));metrics.append(item);});s.append(metrics);
+  let listHead=el('div');listHead.className='list-heading';listHead.append(el('h2',teacher?'공용 시험지':'평가 목록'),el('span',list.length+'개'));s.append(listHead);
+  if(!list.length){let empty=el('div');empty.className='empty-state';empty.append(el('strong',teacher?'등록된 시험지가 없습니다.':'현재 응시할 평가가 없습니다.'),el('p',teacher?'시험지 등록 버튼으로 새 평가를 추가하세요.':'담임 선생님이 평가를 배포하면 이곳에 나타납니다.'));s.append(empty);}
+  let items=el('div');items.className='exam-list';s.append(items);
+  for(let e of list){
+    let p=el('article');p.className='exam-card';
+    let icon=el('span','∑');icon.className='exam-symbol';icon.setAttribute('aria-hidden','true');
+    let info=el('div');info.className='exam-info';let title=el('strong',e.title.replace(/_/g,' '));title.title=e.title;info.append(title);
+    let meta=el('div');meta.className='exam-meta';let status=el('span',teacher?(e.ended_at?'종료':e.closing_at?'종료 처리 중':e.distributed?'배포 중':'배포 대기'):(e.submitted?'제출 완료':'응시 가능'));
+    status.className='state-pill '+(teacher?(e.ended_at?'state-done':e.closing_at?'state-closing':e.distributed?'state-live':'state-idle'):(e.submitted?'state-done':'state-live'));
+    meta.append(status);if(teacher&&e.creator)meta.append(el('span','등록: '+e.creator));info.append(meta);
+    let actions=el('div');actions.className='exam-actions';
+    if(teacher){
+      if(!e.closing_at&&!e.ended_at){
+        let deploy=button(e.distributed?'중지':'배포',async()=>{if(!confirm(e.distributed?'배포를 중지할까요? 제출된 결과는 유지됩니다.':'우리 반 학생에게 이 평가를 배포할까요?'))return;await call('distribute',{eid:e.id,enabled:!e.distributed});await home();},e.distributed);
+        deploy.title=e.distributed?'배포 일시 중지':'우리 반 학생에게 배포';deploy.classList.add(e.distributed?'pause-button':'deploy-button');actions.append(deploy);
+        if(e.distributed){let end=button('평가 종료',async()=>{if(!confirm('평가를 종료하면 10초 동안 마지막 저장을 받은 뒤 응시 기록이 있는 미제출 학생을 자동 채점합니다. 종료 후 다시 응시할 수 없습니다. 계속할까요?'))return;end.disabled=true;try{await call('end_exam',{eid:e.id});await home();}finally{end.disabled=false;}});end.className='finish-button';end.title='평가 종료 및 자동 제출';actions.append(end);}
+      }
+      actions.append(button('결과',()=>report(e),true));
+      if(e.is_owner!==false){let del=button('삭제',async()=>{if(!confirm('「'+e.title+'」 평가를 삭제할까요? 삭제 후 복구할 수 없습니다.'))return;await call('delete_exam',{eid:e.id});await home();},true);del.className='danger-button';del.disabled=!!e.distributed||e.can_delete===false;del.title=del.disabled?'모든 학급 배포 중지 및 학생 작성 기록이 없는 경우만 삭제 가능':'시험지 삭제';actions.append(del);}
+    }else actions.append(button(e.submitted?'결과 · 내 풀이':'응시하기',()=>openExam(e.id),!!e.submitted));
+    p.append(icon,info,actions);items.append(p);
+  }
+  if(teacher&&list.some(e=>e.closing_at&&!e.ended_at)){const v=view;teacherRefresh=setTimeout(()=>{if(view===v)home().catch(showError);},2000);}
+}
+async function studentRoster(){
+  clear();const v=view;let s=section();s.append(el('h2','우리 반 학생 계정 관리'),button('뒤로',home,true),button('학생 계정 일괄 생성',accounts));
+  const rows=await call('roster');if(view!==v)return;
+  s.append(el('p','등록된 학생 '+rows.length+'명'));
+  if(!rows.length){s.append(el('p','등록된 학생 계정이 없습니다.'));return;}
+  let t=el('table'),head=el('tr');['번호','학생 이름','아이디'].forEach(x=>head.append(el('th',x)));t.append(head);
+  rows.forEach((r,i)=>{let tr=el('tr');[String(i+1),r.name,r.login].forEach(x=>tr.append(el('td',x)));t.append(tr);});s.append(t);
+  s.append(el('p','비밀번호는 보안상 조회할 수 없습니다.'),button('학생 명단 복사',()=>navigator.clipboard.writeText(['번호\t이름\t아이디',...rows.map((r,i)=>(i+1)+'\t'+r.name+'\t'+r.login)].join('\n')),true));
+}
+function workspace(s,left,right,label){
+  app.classList.add('workspace-main');s.classList.add('student-workspace');
+  left.classList.add('problem-panel');right.classList.add('calculation-panel');
+  let heading=el('div');heading.className='bar calc-heading';heading.append(el('h3',label));
+  let toggle=button('계산 공간 확대',()=>{const expanded=s.classList.toggle('wide-paper');toggle.textContent=expanded?'문제와 함께 보기':'계산 공간 확대';toggle.setAttribute('aria-pressed',String(expanded));},true);toggle.setAttribute('aria-pressed','false');heading.append(toggle);right.append(heading);
+}
+function password(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';let a=crypto.getRandomValues(new Uint32Array(12));return Array.from(a,x=>chars[x%chars.length]).join('');}
+function accounts(){clear();let s=section();s.append(el('h2','학생 계정 일괄 생성'),el('p','학생 이름을 한 줄에 한 명씩 입력하세요. 기본 비밀번호는 학생 아이디와 동일합니다. 실제 학생 정보 등록 전에는 무작위 비밀번호를 사용하세요.'));let match=/^([0-9]{3})00$/.exec(session.login||'');let cls=/^([0-9])학년\s+([0-9]+)반\s+담임$/.exec(session.name||'');let classPrefix=match?match[1]:cls?cls[1]+String(cls[2]).padStart(2,'0'):'';if(!classPrefix){s.append(el('p','학급 번호를 확인할 수 없습니다. 학급 담임 계정으로 다시 로그인하세요.'),button('뒤로',home,true));return;}let prefix=field(s,'아이디 접두사 (자동 적용)',classPrefix);prefix.readOnly=true;let names=el('textarea');names.rows=10;names.placeholder='학생 1\n학생 2';s.append(names,button('20명 예시 입력',()=>{names.value=Array.from({length:20},(_,i)=>'학생 '+(i+1)).join('\n');},true));let mode=el('select');for(let [v,label] of [['same','아이디와 동일 (테스트용)'],['random','무작위 비밀번호 (권장)']]){let opt=el('option',label);opt.value=v;mode.append(opt);}s.append(el('label','비밀번호 생성 방식'),mode);let out=el('pre');s.append(button('계정 생성',async()=>{let arr=names.value.split('\n').map(x=>x.trim()).filter(Boolean).map((name,i)=>{const login=classPrefix+String(i+1).padStart(2,'0');return {name,login,password:mode.value==='same'?login:password()};});if(!arr.length)throw Error('이름을 입력하세요');if(arr.length>99)throw Error('최대 99명까지 생성할 수 있습니다.');await call('students',{students:arr});out.textContent=arr.map(x=>`${x.name}\t${x.login}\t${x.password}`).join('\n');s.append(button('계정표 복사',()=>navigator.clipboard.writeText(out.textContent)));}),button('뒤로',home,true),out);}
+const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main', A='http://schemas.openxmlformats.org/drawingml/2006/main',R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';const all=(n,ns,tag)=>[...n.getElementsByTagNameNS(ns,tag)],txt=n=>all(n,W,'t').map(x=>x.textContent).join('').replace(/\s+/g,' ').trim();
+async function parseDoc(file){if(!window.JSZip)throw Error('워드 읽기 모듈 연결 실패');let z=await JSZip.loadAsync(file),read=async p=>{let x=z.file(p);if(!x)throw Error('워드 파일 형식 오류');return x.async('string');},xml=s=>new DOMParser().parseFromString(s,'application/xml'),d=xml(await read('word/document.xml')),rels=xml(await read('word/_rels/document.xml.rels')),map=new Map([...rels.documentElement.children].map(r=>[r.getAttribute('Id'),r.getAttribute('Target')]));let body=all(d,W,'body')[0],qs=[],keys={},title='',instruction='',answer=false;for(let n of body.children){if(n.localName==='p'){let p=txt(n);if(/정답\s*(및|과)\s*풀이|^정답$/.test(p)){answer=true;continue;}if(answer){let m=p.match(/^(\d+)\s*(?:\((\d+)\))?\s*\.\s*([+-]?\d+(?:\.\d+)?)\s*(.*)$/);if(m){(keys[+m[1]]??=[])[m[2]?+m[2]-1:0]={value:m[3],unit:m[4].trim()};}}else if(!title&&p)title=p;else if(p.startsWith('※'))instruction=p;continue;}if(answer||n.localName!=='tbl')continue;for(let cell of all(n,W,'tc')){let paras=all(cell,W,'p'),first=paras.map(txt).find(x=>/^\d+\s*\./.test(x));if(!first)continue;let m=first.match(/^(\d+)\s*\.\s*(.*)$/),imgs=[];for(let b of all(cell,A,'blip')){let target=map.get(b.getAttributeNS(R,'embed'));if(!target)continue;let path=target.startsWith('/')?target.slice(1):'word/'+target;let ext=path.split('.').pop().toLowerCase(),mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'}[ext];if(!mime||!z.file(path))throw Error('지원하지 않는 도형 이미지: '+ext);imgs.push('data:'+mime+';base64,'+await z.file(path).async('base64'));}let answerLine=paras.map(txt).find(x=>/^답/.test(x))||'',units=[...answerLine.matchAll(/(?:cm|mm|km|m)(?:²|³|2|3)?/g)].map(x=>x[0]);qs.push({number:+m[1],prompt:m[2],images:imgs,units:units.length?units:['']});}}
+qs.sort((a,b)=>a.number-b.number);if(!qs.length||qs.length>10||qs.some((q,i)=>q.number!==i+1))throw Error('1~10번의 연속된 표 문항을 확인하세요.');return {title,instruction,questions:qs,keys:qs.map(q=>q.units.map((u,j)=>keys[q.number]?.[j]?.value||''))};}
+function addImages(parent,q){for(let src of q.images||[]){if(!/^data:image\/(png|jpeg|gif|webp);base64,/.test(src))continue;let im=el('img');im.className='diagram';im.alt='문항 도형';im.src=src;parent.append(im);}}
+function upload(){
+  clear();const currentView=view;let s=section();s.append(el('h2','워드 시험지 일괄 등록'),el('p','DOCX 파일을 최대 10개까지 동시에 선택하세요. 등록한 시험지는 6학년 담임 모두와 공유되며, 각 반의 배포 대기 상태로 등록됩니다.'));
+  let f=el('input');f.type='file';f.accept='.docx';f.multiple=true;
+  let back=button('뒤로',home,true),summary=el('p'),preview=el('div'),controls=el('div'),entries=[],busy=false,generation=0;
+  s.append(f,back,summary,preview,controls);
+  let submit=button('확인 후 일괄 등록',async()=>{
+    if(busy)return;
+    let todo=entries.filter(x=>x.d&&!x.saved);
+    if(!todo.length)return;
+    for(let x of todo){
+      x.data={title:x.title.value.trim(),instruction:x.instruction.value,questions:x.d.questions,keys:x.inputs.map(r=>r.map(v=>v.value.trim()))};
+      if(!x.data.title||x.data.title.length>200||x.data.keys.flat().some(v=>!/^[-+]?\d+(\.\d+)?$/.test(v))){
+        x.details.open=true;throw Error(x.file.name+': 제목과 모든 숫자 정답을 확인하세요.');
+      }
+    }
+    if(!confirm(todo.length+'개 시험지를 배포 대기 상태로 등록할까요?'))return;
+    busy=true;f.disabled=true;back.disabled=true;submit.disabled=true;let count=0;
+    for(let x of todo){
+      x.status.textContent='등록 중…';
+      try{
+        await call('publish',x.data);x.saved=true;count++;
+        x.status.textContent='등록 완료';x.status.className='ok';
+        x.details.open=false;x.details.querySelectorAll('input').forEach(i=>i.disabled=true);
+      }catch(e){x.status.textContent='등록 실패: '+(e.message||e);x.status.className='bad';x.details.open=true;}
+    }
+    busy=false;back.disabled=false;
+    let left=entries.filter(x=>x.d&&!x.saved).length;
+    f.disabled=left>0;submit.disabled=!left;
+    summary.textContent='이번 등록 '+count+'개 · 전체 등록 완료 '+entries.filter(x=>x.saved).length+'개 · 미등록 '+entries.filter(x=>!x.saved).length+'개';
+    submit.textContent=left?'실패한 시험지 다시 등록':'등록 완료';
+    if(left)summary.textContent+=' (네트워크 오류인 경우 평가 목록에서 중복 여부 확인 후 재시도하세요.)';
+    if(!left&&entries.every(x=>x.saved))await home();
+  });submit.disabled=true;controls.append(submit);
+  f.onchange=async()=>{
+    if(busy)return;
+    let files=[...f.files],g=++generation;entries=[];preview.replaceChildren();submit.disabled=true;
+    if(files.length>10){summary.textContent='최대 10개까지 선택할 수 있습니다.';f.value='';return;}
+    files.sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true}));
+    summary.textContent=files.length+'개 파일 분석 중…';
+    for(let file of files){
+      let details=el('details');details.className='panel upload-preview';
+      let titleBar=el('summary'),label=el('strong',file.name+' · '),status=el('span','분석 중…');titleBar.append(label,status);details.append(titleBar);preview.append(details);
+      let x={file,details,status,saved:false};entries.push(x);
+      try{
+        let d=await parseDoc(file);
+        if(g!==generation||currentView!==view)return;
+        let base=file.name.replace(/\.docx$/i,'');
+        let name=files.length>1?base:(d.title||base);
+        x.d=d;x.title=field(details,'평가 제목',name);x.title.maxLength=200;
+        x.instruction=field(details,'공통 안내',d.instruction);x.inputs=[];
+        for(let [i,q] of d.questions.entries()){
+          let p=el('div');p.className='panel';p.append(el('h3',q.number+'. '+q.prompt));addImages(p,q);
+          x.inputs.push(q.units.map((u,j)=>field(p,'정답 '+(j+1)+' '+u,d.keys[i][j]??'')));details.append(p);
+        }
+        status.textContent=d.questions.length+'문항 · 정답 '+x.inputs.flat().length+'개';status.className='ok';details.open=files.length===1||x.inputs.flat().some(v=>!v.value.trim());
+      }catch(e){if(g!==generation||currentView!==view)return;delete x.d;status.textContent='인식 실패: '+(e.message||e);status.className='bad';details.open=true;}
+    }
+    if(g!==generation||currentView!==view)return;
+    let valid=entries.filter(x=>x.d).length;summary.textContent='선택 '+files.length+'개 · 인식 성공 '+valid+'개 · 실패 '+(files.length-valid)+'개. 각 파일을 펼쳐 문항과 정답을 확인하세요.';
+    if(valid<files.length)summary.textContent+=' 인식 실패 파일은 등록되지 않습니다.';
+    submit.disabled=!valid;submit.textContent=valid+'개 시험지 일괄 등록';
+  };
+}
+function localKey(){return 'ma_draft_'+session.id+'_'+eid;}function stash(){try{localStorage.setItem(localKey(),JSON.stringify(work));}catch(e){let s=$('#status');if(s)s.textContent='기기 저장 공간 부족';}}function changed(){if(closing||exam?.submitted)return;dirty=true;stash();let s=$('#status');if(s)s.textContent='기기에 임시 저장 · 서버 저장 중';clearTimeout(timer);timer=setTimeout(()=>save(false).catch(()=>{let s=$('#status');if(s)s.textContent='오프라인 · 기기에 임시 저장됨';}),700);}
+async function save(finish){clearTimeout(timer);const id=eid,key=localKey(),data=JSON.parse(JSON.stringify(work)),token=session.token;dirty=false;const job=()=>rpc('save',{t:token,eid:id,payload:data,finish});let result;try{let p=pending.catch(()=>{}).then(job);pending=p;result=await p;}catch(e){dirty=true;throw e;}if(result.submitted){if(eid===id&&exam){if(result.accepted===false&&(dirty||!!localStorage.getItem(key)))exam.unsynced=true;dirty=false;closing=false;clearTimeout(timer);exam.submitted=result.submitted;exam.result=result.result;exam.auto_submitted=result.auto_submitted;results();}localStorage.removeItem(key);}else if(eid===id&&!dirty){if(localStorage.getItem(key)===JSON.stringify(data))localStorage.removeItem(key);let s=$('#status');if(s)s.textContent='✓ 서버 자동 저장 완료';}return result;}
+async function openExam(id){eid=id;exam=await call('open',{eid:id});dirty=false;closing=false;if(exam.submitted){localStorage.removeItem(localKey());return results();}work=Array.isArray(exam.work)&&exam.work.length===exam.questions.length?exam.work:exam.questions.map(q=>({answers:q.units.map(()=>''),text:'',strokes:[]}));try{let local=JSON.parse(localStorage.getItem(localKey()));if(Array.isArray(local)&&local.length===exam.questions.length){work=local;dirty=true;}}catch{}index=0;renderQuestion();if(dirty)changed();}
+function results(){
+  clear();let s=section();
+  s.append(el('h1',exam.title),el('p',exam.auto_submitted?'평가 종료 · 자동 제출 완료':'제출 완료 · 문항별 정답 여부'));
+  s.append(el('p','문항 번호를 누르면 내가 제출한 답과 계산 과정을 다시 볼 수 있습니다.'));
+  let row=el('div');row.className='results';
+  exam.result.forEach((v,i)=>{let b=button((i+1)+'번 '+(v?'○':'×'),()=>openReview(i),true);b.className='result review-result '+(v?'ok':'bad');b.setAttribute('aria-label',(i+1)+'번 '+(v?'정답':'오답')+' · 제출 답안 보기');row.append(b);});
+  s.append(row);
+  if(exam.unsynced)s.append(el('p','종료 시 서버에 저장된 답안으로 채점했습니다. 전송되지 않은 마지막 입력은 반영되지 않았을 수 있습니다.'));
+  s.append(button('내가 푼 문제 다시 보기',()=>openReview(0)),button('평가 목록',home,true));
+}
+async function openReview(i){
+  if(session?.role!=='student'||!exam?.submitted)return;
+  const id=eid,token=session.token,v=view;
+  const snapshot=await call('open',{eid:id});
+  if(view!==v||eid!==id||session?.token!==token)return;
+  if(!snapshot?.submitted||!Array.isArray(snapshot.result)||!Array.isArray(snapshot.questions))throw Error('제출된 답안을 확인할 수 없습니다.');
+  renderReview(snapshot,i);
+}
+function renderReview(snapshot,i){
+  if(!snapshot.questions[i])return;
+  clear();
+  const q=snapshot.questions[i],w=Array.isArray(snapshot.work)?snapshot.work[i]:null,correct=snapshot.result[i],s=section();
+  let bar=el('div');bar.className='bar';
+  bar.append(el('h2',snapshot.title),el('span','제출 답안 · 읽기 전용'));s.append(bar);
+  let nav=el('div');nav.className='tabs review-nav';
+  snapshot.questions.forEach((_,j)=>{let b=button((j+1)+'번 '+(snapshot.result[j]?'○':'×'),()=>renderReview(snapshot,j),true);b.className='review-result '+(snapshot.result[j]?'ok':'bad')+(i===j?' selected-review':'');if(i===j)b.setAttribute('aria-current','true');nav.append(b);});s.append(nav);
+  s.append(el('p',snapshot.instruction||''));
+  let split=el('div');split.className='split';let left=el('div'),right=el('div');left.className=right.className='panel';
+  left.append(el('h3',q.number+'. '+q.prompt));addImages(left,q);
+  let mark=el('p',correct?'○ 정답':'× 오답');mark.className=correct?'ok':'bad';left.append(mark);
+  (q.units||['']).forEach((unit,j)=>{let line=el('div');line.className='answer review-answer';let value=String(w?.answers?.[j]??'').trim();line.append(el('strong',(q.units.length>1?'내가 제출한 답 ('+(j+1)+')':'내가 제출한 답')),el('span',value||'미입력'));if(value&&unit)line.append(el('span',unit));left.append(line);});
+  workspace(s,left,right,'내가 작성한 계산 과정');right.append(el('p','손글씨 풀이'));canvas(right,Array.isArray(w?.strokes)?w.strokes:[],false);
+  if(!w?.strokes?.length){let no=el('p','작성한 손글씨 풀이 없음');no.className='muted small';right.append(no);}
+  let typing=el('details');typing.className='typing-work';typing.open=!!w?.text;typing.append(el('summary','키보드 풀이'));let text=el('pre',w?.text||'작성한 키보드 풀이 없음');text.className='review-text';typing.append(text);right.append(typing);
+  split.append(left,right);s.append(split);
+  let foot=el('div');foot.className='bar exam-footer';let prev=button('← 이전 문항',()=>renderReview(snapshot,i-1),true),next=button('다음 문항 →',()=>renderReview(snapshot,i+1),true);prev.disabled=i===0;next.disabled=i===snapshot.questions.length-1;foot.append(prev,next,button('채점 결과',results,true),button('평가 목록',home,true));s.append(foot);
+  let note=el('p','서버에 최종 제출된 내용입니다. 답안 수정이나 재제출은 할 수 없으며 실제 정답은 공개하지 않습니다.');note.className='muted small';s.append(note);
+}
+function paint(c,strokes){let ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);for(let st of strokes||[]){if(!st.points?.length)continue;ctx.globalCompositeOperation=st.erase?'destination-out':'source-over';ctx.strokeStyle='#163a60';ctx.lineWidth=st.erase?25:3;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();let p=st.points[0];ctx.moveTo(p[0]*c.width,p[1]*c.height);ctx.lineTo(p[0]*c.width+.1,p[1]*c.height+.1);for(let pt of st.points.slice(1))ctx.lineTo(pt[0]*c.width,pt[1]*c.height);ctx.stroke();}ctx.globalCompositeOperation='source-over';}
+function canvas(parent,strokes,editable=true){let box=el('div');box.className='paper';let c=el('canvas');c.width=800;c.height=520;box.append(c);if(!editable){parent.append(box);paint(c,strokes);return;}let erase=false,active=null,redo=[];let tools=el('div');tools.className='pen-tools';let pen=button('펜',()=>{erase=false;pen.classList.add('tool-selected');rubber.classList.remove('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');},true),rubber=button('지우개',()=>{erase=true;rubber.classList.add('tool-selected');pen.classList.remove('tool-selected');rubber.setAttribute('aria-pressed','true');pen.setAttribute('aria-pressed','false');},true);pen.classList.add('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');tools.append(pen,rubber,button('실행 취소',()=>{if(strokes.length)redo.push(strokes.pop());paint(c,strokes);changed();},true),button('다시 실행',()=>{if(redo.length)strokes.push(redo.pop());paint(c,strokes);changed();},true),button('전체 지우기',()=>{if(confirm('계산 공간을 지울까요?')){strokes.splice(0);redo=[];paint(c,strokes);changed();}},true));parent.append(tools,box);let point=e=>{let r=c.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height];};c.onpointerdown=e=>{if(closing||exam?.submitted||active!==null)return;c.setPointerCapture(e.pointerId);active=e.pointerId;redo=[];strokes.push({erase,points:[point(e)]});paint(c,strokes);changed();};c.onpointermove=e=>{if(closing||exam?.submitted||active!==e.pointerId)return;strokes.at(-1).points.push(point(e));paint(c,strokes);};c.onpointerup=c.onpointercancel=e=>{if(active===e.pointerId){active=null;changed();}};paint(c,strokes);}
+function renderQuestion(){clear();let q=exam.questions[index],w=work[index],s=section(),bar=el('div');bar.className='bar';let status=el('span',dirty?'기기에 임시 저장':'자동 저장');status.id='status';status.className='muted';bar.append(el('h2',exam.title),status);s.append(bar,el('p',exam.instruction));let nav=el('div');nav.className='tabs';exam.questions.forEach((_,i)=>{let b=button(String(i+1),()=>{index=i;renderQuestion();},i!==index);if(i===index)b.classList.add('active');if(work[i].answers.every(x=>x.trim()))b.classList.add('done');nav.append(b);});s.append(nav);let split=el('div');split.className='split';let left=el('div'),right=el('div');left.className=right.className='panel';left.append(el('h3',`${q.number}. ${q.prompt}`));addImages(left,q);q.units.forEach((unit,j)=>{let row=el('div');row.className='answer';let i=el('input');i.inputMode='decimal';i.placeholder='숫자 입력';i.value=w.answers[j]||'';i.oninput=()=>{w.answers[j]=i.value;changed();};row.append(el('strong',q.units.length>1?`답 (${j+1})`:'답'),i,el('span',unit));left.append(row);});workspace(s,left,right,'계산 공간');canvas(right,w.strokes);let text=el('textarea');text.placeholder='키보드로 풀이를 입력해도 됩니다.';text.value=w.text;text.oninput=()=>{w.text=text.value;changed();};let typing=el('details');typing.className='typing-work';typing.open=!!w.text;typing.append(el('summary','키보드로 풀이 입력'),text);right.append(typing);split.append(left,right);s.append(split);let foot=el('div');foot.className='bar exam-footer';let prev=button('← 이전',()=>{index--;renderQuestion();},true),next=button('다음 →',()=>{index++;renderQuestion();});prev.disabled=index===0;next.disabled=index===exam.questions.length-1;foot.append(prev,next,button('목록',home,true),button('최종 제출',async()=>{let n=work.filter(w=>w.answers.some(a=>!a.trim())).length;if(confirm((n?`미완료 문항 ${n}개가 있습니다. `:'')+'제출하면 수정할 수 없습니다. 제출할까요?'))await save(true);}));s.append(foot);}
+async function report(e){clear();let s=section();s.append(el('h2',e.title+' · 평가 결과'),button('뒤로',home,true));let rows=await call('report',{eid:e.id}),info=await call('open',{eid:e.id});s.append(el('p',`제출 ${rows.filter(r=>r.submitted).length} / ${rows.length}명`));let table=el('table'),head=el('tr');['학생',...info.questions.map(q=>q.number+'번'),'합계','제출 상태','풀이'].forEach(x=>head.append(el('th',x)));table.append(head);for(let r of rows){let tr=el('tr');tr.append(el('td',r.name));for(let i=0;i<info.questions.length;i++){let v=r.result?.[i],td=el('td',v===undefined?'–':v?'○':'×');td.className=v===undefined?'muted':v?'ok':'bad';tr.append(td);}tr.append(el('td',r.submitted?`${r.result.filter(Boolean).length}/${info.questions.length}`:'미제출'));tr.append(el('td',r.submitted?(r.auto_submitted?'자동 제출':'직접 제출'):(r.started?'미제출':'미응시')));let td=el('td');if(r.submitted)td.append(button('보기',()=>{clear();let p=section();p.append(el('h2',r.name+' · 풀이'),button('뒤로',()=>report(e),true));r.work.forEach((w,i)=>{let b=el('div');b.className='panel';b.append(el('h3',`${i+1}번 ${r.result[i]?'○':'×'}`),el('p','답: '+w.answers.join(', ')),el('pre',w.text||''));canvas(b,w.strokes,false);p.append(b);});},true));tr.append(td);table.append(tr);}s.append(table);}
+
+async function pollExamStatus(){
+  if(statusBusy||session?.role!=='student'||!exam||exam.submitted||!eid)return;
+  const id=eid,token=session.token;statusBusy=true;
+  try{
+    const st=await rpc('status',{t:token,eid:id});
+    if(!exam||eid!==id||session?.token!==token||exam.submitted)return;
+    if(st.submitted){
+      exam.unsynced=dirty||!!localStorage.getItem(localKey());
+      clearTimeout(timer);dirty=false;closing=false;localStorage.removeItem(localKey());
+      Object.assign(exam,{submitted:st.submitted,result:st.result,auto_submitted:st.auto_submitted});results();return;
+    }
+    if(st.closing_at){
+      closing=true;clearTimeout(timer);stash();dirty=true;
+      app.querySelectorAll('button,input,textarea').forEach(x=>x.disabled=true);
+      app.querySelectorAll('canvas').forEach(x=>x.style.pointerEvents='none');
+      let status=$('#status');if(status)status.textContent='평가 종료 · 마지막 답안 자동 제출 중';
+      try{await save(true);}catch(e){let status=$('#status');if(status)status.textContent='마지막 저장 재시도 중 · 서버 저장 답안으로 종료됩니다';}
+    }else if(!st.distributed){
+      let status=$('#status');if(status)status.textContent='배포 일시 중지 · 기기 임시 저장';
+    }else if(dirty&&!closing){await save(false).catch(()=>{});}
+  }catch(e){/* 기존 자동 저장과 다음 상태 조회에서 재시도 */}
+  finally{statusBusy=false;}
+}
+setInterval(pollExamStatus,1500);
+
+window.addEventListener('online',()=>{if(dirty&&exam)save(false).catch(()=>{});});window.addEventListener('pagehide',()=>{if(dirty&&exam)stash();});try{session=JSON.parse(sessionStorage.getItem('ma_session'));}catch{}if(session)home().catch(()=>{session=null;sessionStorage.removeItem('ma_session');login();});else login();

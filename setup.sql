@@ -11,7 +11,42 @@ alter table assessment_private.login_limits enable row level security; alter tab
 create function assessment_private.who(t text) returns assessment_private.accounts language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; begin select u.* into a from sessions s join accounts u on u.id=s.account where s.token_hash=extensions.digest(t,'sha256') and s.expires>now(); if a.id is null then raise exception '로그인이 만료되었습니다'; end if; return a; end$$;
 create function public.ma_login(p_login text,p_password text) returns jsonb language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; t text; k text:=lower(trim(p_login)); lim login_limits; begin if length(k)>40 or length(p_password)>72 then return jsonb_build_object('error','로그인 정보 오류'); end if; select * into a from accounts where login=k; if a.id is null then return jsonb_build_object('error','아이디 또는 비밀번호가 틀렸습니다'); end if; insert into login_limits(login) values(k) on conflict do nothing; select * into lim from login_limits where login=k for update; if lim.since<now()-interval '15 minutes' then update login_limits set failures=0,since=now() where login=k; lim.failures:=0; end if; if lim.failures>=8 then return jsonb_build_object('error','로그인 시도 횟수 초과. 15분 후 다시 시도하세요'); end if; if a.password_hash<>extensions.crypt(p_password,a.password_hash) then update login_limits set failures=failures+1 where login=k; return jsonb_build_object('error','아이디 또는 비밀번호가 틀렸습니다'); end if; delete from login_limits where login=k; delete from sessions where expires<now(); t:=encode(extensions.gen_random_bytes(32),'hex'); insert into sessions(token_hash,account) values(extensions.digest(t,'sha256'),a.id); return jsonb_build_object('token',t,'id',a.id,'name',a.name,'role',a.role); end$$;
 create function public.ma_logout(t text) returns void language sql security definer set search_path=pg_catalog,assessment_private,extensions as $$delete from sessions where token_hash=extensions.digest(t,'sha256')$$;
-create function public.ma_students(t text, students jsonb) returns void language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; s jsonb; begin a:=who(t); if a.role<>'teacher' then raise exception '권한 없음'; end if; if jsonb_array_length(students)>100 then raise exception '최대 100명'; end if; for s in select * from jsonb_array_elements(students) loop if length(s->>'password')<10 or (s->>'login') !~ '^[a-z0-9_-]{3,40}$' or length(trim(s->>'name'))=0 then raise exception '학생 계정 형식 오류'; end if; insert into accounts(login,name,role,password_hash,owner) values(s->>'login',s->>'name','student',extensions.crypt(s->>'password',extensions.gen_salt('bf',10)),a.id); end loop; end$$;
+create function public.ma_students(t text, students jsonb)
+returns void language plpgsql security definer
+set search_path=pg_catalog,assessment_private,extensions as $$
+declare
+  a accounts;
+  s jsonb;
+  student_login text;
+  student_password text;
+begin
+  a:=who(t);
+  if a.role<>'teacher' or a.login !~ '^[0-9]{3}00$' then
+    raise exception '학급 담임 계정이 필요합니다';
+  end if;
+  if jsonb_typeof(students) is distinct from 'array' then
+    raise exception '학생 계정 형식 오류';
+  end if;
+  if jsonb_array_length(students) not between 1 and 99 then
+    raise exception '1~99명까지 생성할 수 있습니다';
+  end if;
+  for s in select * from jsonb_array_elements(students) loop
+    student_login:=coalesce(s->>'login','');
+    student_password:=coalesce(s->>'password','');
+    if student_login !~ ('^'||left(a.login,3)||'(0[1-9]|[1-9][0-9])$') then
+      raise exception '자기 반 학생 아이디만 생성할 수 있습니다';
+    end if;
+    if length(trim(coalesce(s->>'name','')))=0
+       or octet_length(student_password)>72
+       or (student_password<>student_login and length(student_password)<10) then
+      raise exception '학생 계정 형식 오류';
+    end if;
+    insert into accounts(login,name,role,password_hash,owner)
+    values(student_login,trim(s->>'name'),'student',
+      extensions.crypt(student_password,extensions.gen_salt('bf',10)),a.id);
+  end loop;
+end;
+$$;
 create function public.ma_publish(t text, title text, instruction text, questions jsonb, keys jsonb) returns uuid language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; eid uuid; i int; j int; begin a:=who(t); if a.role<>'teacher' then raise exception '권한 없음'; end if; if jsonb_array_length(questions) not between 1 and 10 or jsonb_array_length(questions)<>jsonb_array_length(keys) or length(title)>200 or length(questions::text)>12000000 then raise exception '문항 형식 오류'; end if; for i in 0..jsonb_array_length(questions)-1 loop if jsonb_array_length(keys->i) not between 1 and 10 or jsonb_array_length(questions->i->'units')<>jsonb_array_length(keys->i) then raise exception '정답 개수 오류'; end if; for j in 0..jsonb_array_length(keys->i)-1 loop if (keys->i->>j) !~ '^[+-]?[0-9]+(\.[0-9]+)?$' then raise exception '숫자 정답만 지원'; end if; end loop; end loop; insert into exams(teacher,title,instruction,questions,keys) values(a.id,title,instruction,questions,keys) returning id into eid; return eid; end$$;
 create function public.ma_list(t text) returns jsonb language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; begin a:=who(t); return coalesce((select jsonb_agg(jsonb_build_object('id',e.id,'title',e.title,'submitted',x.submitted) order by e.created desc) from exams e left join attempts x on x.exam=e.id and x.student=a.id where e.teacher=case when a.role='teacher' then a.id else a.owner end),'[]'); end$$;
 create function public.ma_open(t text,eid uuid) returns jsonb language plpgsql security definer set search_path=pg_catalog,assessment_private,extensions as $$declare a accounts; e exams; x attempts; begin a:=who(t); select * into e from exams where id=eid and teacher=case when a.role='teacher' then a.id else a.owner end; if e.id is null then raise exception '권한 없음'; end if; select * into x from attempts where exam=eid and student=a.id; return jsonb_build_object('title',e.title,'instruction',e.instruction,'questions',e.questions,'work',x.work,'submitted',x.submitted,'result',x.result); end$$;

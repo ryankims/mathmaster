@@ -179,7 +179,7 @@ begin
   if not coalesce(d.enabled,false) and (d.closing_at is null or x.student is null) then raise exception '평가 배포가 중지되었습니다'; end if;
   if jsonb_typeof(payload) is distinct from 'array' or jsonb_array_length(payload)<>jsonb_array_length(e.questions) or length(payload::text)>4000000 then raise exception '답안 형식 오류'; end if;
   insert into attempts(exam,student,work) values(eid,a.id,ma_blank(e.questions)) on conflict do nothing;
-  if finish or d.closing_at is not null then
+  if finish then
     update attempts set work=payload,submitted=clock_timestamp(),result=ma_grade(e.keys,payload),
       auto_submitted=(d.closing_at is not null),updated=clock_timestamp()
     where exam=eid and student=a.id returning * into x;

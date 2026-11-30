@@ -6,14 +6,76 @@ function section(parent=app){let s=el('section');parent.append(s);return s;}func
 async function rpc(name,args={}){if(!cfg.url||!cfg.anonKey)throw Error('Supabase 설정이 필요합니다. README를 참고하세요.');let r=await fetch(cfg.url.replace(/\/$/,'')+'/rest/v1/rpc/ma_'+name,{method:'POST',headers:{apikey:cfg.anonKey,'Content-Type':'application/json'},body:JSON.stringify(args)});let data=await r.json().catch(()=>null);if(!r.ok)throw Error(data?.message||'서버 연결 오류');return data;}
 function call(name,args={}){return rpc(name,{t:session.token,...args});}
 function login(){clear();$('#user').replaceChildren();let s=section();s.className='login';s.append(el('h1','수학 평가 로그인'),el('p','담임과 학생은 발급받은 계정으로 로그인하세요.'));let id=field(s,'아이디'),pw=field(s,'비밀번호','','password');let b=button('로그인',async()=>{let auth=await rpc('login',{p_login:id.value,p_password:pw.value});if(auth.error)throw Error(auth.error);session={...auth,login:id.value.trim().toLowerCase()};sessionStorage.setItem('ma_session',JSON.stringify(session));await home();});s.append(b);pw.onkeydown=e=>{if(e.key==='Enter')b.click();};if(!cfg.url)s.append(el('p','초기 설정 전입니다. config.js에 Supabase 프로젝트 정보를 입력하세요.'));}
-async function home(){if(dirty&&exam)await save(false);exam=null;clear();let u=$('#user');u.replaceChildren(el('span',session.name+' · '+(session.role==='teacher'?'담임':'학생')),button('로그아웃',async()=>{if(dirty&&exam)await save(false);await call('logout');sessionStorage.removeItem('ma_session');session=null;login();},true));let s=section();s.append(el('h1',session.role==='teacher'?'담임 평가 관리':'응시할 평가'));if(session.role==='teacher')s.append(button('새 평가 등록',upload),button('학생 계정 일괄 생성',accounts,true));let list=await call('list');if(!list.length)s.append(el('p',session.role==='teacher'?'등록된 평가가 없습니다.':'현재 배포된 평가가 없습니다.'));if(session.role==='teacher'&&list.length)s.append(el('p','등록 '+list.length+'세트 · 배포 중 '+list.filter(e=>e.distributed).length+'세트'));for(let e of list){let p=el('div');p.className='bar panel';let info=el('div');info.append(el('strong',e.title));if(session.role==='teacher'){let status=el('p',e.distributed?'● 배포 중':'○ 배포 대기');status.className=e.distributed?'ok small':'muted small';info.append(status);}else if(e.submitted){info.append(el('p','제출 완료'));}p.append(info);let actions=el('div');if(session.role==='teacher'){actions.append(button(e.distributed?'배포 중지':'학생에게 배포',async()=>{if(!confirm(e.distributed?'배포를 중지할까요? 제출된 결과는 유지됩니다.':'우리 반 학생에게 이 평가를 배포할까요?'))return;await call('distribute',{eid:e.id,enabled:!e.distributed});await home();},e.distributed),button('결과 보기',()=>report(e),true));}else{actions.append(button(e.submitted?'결과 확인':'응시하기',()=>openExam(e.id)));}p.append(actions);s.append(p);}}
+async function home(){if(dirty&&exam)await save(false);exam=null;clear();let u=$('#user');u.replaceChildren(el('span',session.name+' · '+(session.role==='teacher'?'담임':'학생')),button('로그아웃',async()=>{if(dirty&&exam)await save(false);await call('logout');sessionStorage.removeItem('ma_session');session=null;login();},true));let s=section();s.append(el('h1',session.role==='teacher'?'담임 평가 관리':'응시할 평가'));if(session.role==='teacher')s.append(button('평가 등록 (최대 10개)',upload),button('학생 계정 일괄 생성',accounts,true));let list=await call('list');if(!list.length)s.append(el('p',session.role==='teacher'?'등록된 평가가 없습니다.':'현재 배포된 평가가 없습니다.'));if(session.role==='teacher'&&list.length)s.append(el('p','등록 '+list.length+'세트 · 배포 중 '+list.filter(e=>e.distributed).length+'세트'));for(let e of list){let p=el('div');p.className='bar panel';let info=el('div');info.append(el('strong',e.title));if(session.role==='teacher'){let status=el('p',e.distributed?'● 배포 중':'○ 배포 대기');status.className=e.distributed?'ok small':'muted small';info.append(status);}else if(e.submitted){info.append(el('p','제출 완료'));}p.append(info);let actions=el('div');if(session.role==='teacher'){actions.append(button(e.distributed?'배포 중지':'학생에게 배포',async()=>{if(!confirm(e.distributed?'배포를 중지할까요? 제출된 결과는 유지됩니다.':'우리 반 학생에게 이 평가를 배포할까요?'))return;await call('distribute',{eid:e.id,enabled:!e.distributed});await home();},e.distributed),button('결과 보기',()=>report(e),true));let del=button('삭제',async()=>{if(!confirm('「'+e.title+'」 평가를 삭제할까요? 삭제 후 복구할 수 없습니다.'))return;await call('delete_exam',{eid:e.id});await home();},true);del.className='danger-button';del.disabled=!!e.distributed;del.title=e.distributed?'먼저 배포를 중지하세요':'학생 작성 기록이 없는 평가만 삭제할 수 있습니다';actions.append(del);}else{actions.append(button(e.submitted?'결과 확인':'응시하기',()=>openExam(e.id)));}p.append(actions);s.append(p);}}
 function password(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';let a=crypto.getRandomValues(new Uint32Array(12));return Array.from(a,x=>chars[x%chars.length]).join('');}
 function accounts(){clear();let s=section();s.append(el('h2','학생 계정 일괄 생성'),el('p','학생 이름을 한 줄에 한 명씩 입력하세요. 기본 비밀번호는 학생 아이디와 동일합니다. 실제 학생 정보 등록 전에는 무작위 비밀번호를 사용하세요.'));let match=/^([0-9]{3})00$/.exec(session.login||'');let cls=/^([0-9])학년\s+([0-9]+)반\s+담임$/.exec(session.name||'');let classPrefix=match?match[1]:cls?cls[1]+String(cls[2]).padStart(2,'0'):'';if(!classPrefix){s.append(el('p','학급 번호를 확인할 수 없습니다. 학급 담임 계정으로 다시 로그인하세요.'),button('뒤로',home,true));return;}let prefix=field(s,'아이디 접두사 (자동 적용)',classPrefix);prefix.readOnly=true;let names=el('textarea');names.rows=10;names.placeholder='학생 1\n학생 2';s.append(names,button('20명 예시 입력',()=>{names.value=Array.from({length:20},(_,i)=>'학생 '+(i+1)).join('\n');},true));let mode=el('select');for(let [v,label] of [['same','아이디와 동일 (테스트용)'],['random','무작위 비밀번호 (권장)']]){let opt=el('option',label);opt.value=v;mode.append(opt);}s.append(el('label','비밀번호 생성 방식'),mode);let out=el('pre');s.append(button('계정 생성',async()=>{let arr=names.value.split('\n').map(x=>x.trim()).filter(Boolean).map((name,i)=>{const login=classPrefix+String(i+1).padStart(2,'0');return {name,login,password:mode.value==='same'?login:password()};});if(!arr.length)throw Error('이름을 입력하세요');if(arr.length>99)throw Error('최대 99명까지 생성할 수 있습니다.');await call('students',{students:arr});out.textContent=arr.map(x=>`${x.name}\t${x.login}\t${x.password}`).join('\n');s.append(button('계정표 복사',()=>navigator.clipboard.writeText(out.textContent)));}),button('뒤로',home,true),out);}
 const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main', A='http://schemas.openxmlformats.org/drawingml/2006/main',R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';const all=(n,ns,tag)=>[...n.getElementsByTagNameNS(ns,tag)],txt=n=>all(n,W,'t').map(x=>x.textContent).join('').replace(/\s+/g,' ').trim();
 async function parseDoc(file){if(!window.JSZip)throw Error('워드 읽기 모듈 연결 실패');let z=await JSZip.loadAsync(file),read=async p=>{let x=z.file(p);if(!x)throw Error('워드 파일 형식 오류');return x.async('string');},xml=s=>new DOMParser().parseFromString(s,'application/xml'),d=xml(await read('word/document.xml')),rels=xml(await read('word/_rels/document.xml.rels')),map=new Map([...rels.documentElement.children].map(r=>[r.getAttribute('Id'),r.getAttribute('Target')]));let body=all(d,W,'body')[0],qs=[],keys={},title='',instruction='',answer=false;for(let n of body.children){if(n.localName==='p'){let p=txt(n);if(/정답\s*(및|과)\s*풀이|^정답$/.test(p)){answer=true;continue;}if(answer){let m=p.match(/^(\d+)\s*(?:\((\d+)\))?\s*\.\s*([+-]?\d+(?:\.\d+)?)\s*(.*)$/);if(m){(keys[+m[1]]??=[])[m[2]?+m[2]-1:0]={value:m[3],unit:m[4].trim()};}}else if(!title&&p)title=p;else if(p.startsWith('※'))instruction=p;continue;}if(answer||n.localName!=='tbl')continue;for(let cell of all(n,W,'tc')){let paras=all(cell,W,'p'),first=paras.map(txt).find(x=>/^\d+\s*\./.test(x));if(!first)continue;let m=first.match(/^(\d+)\s*\.\s*(.*)$/),imgs=[];for(let b of all(cell,A,'blip')){let target=map.get(b.getAttributeNS(R,'embed'));if(!target)continue;let path=target.startsWith('/')?target.slice(1):'word/'+target;let ext=path.split('.').pop().toLowerCase(),mime={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp'}[ext];if(!mime||!z.file(path))throw Error('지원하지 않는 도형 이미지: '+ext);imgs.push('data:'+mime+';base64,'+await z.file(path).async('base64'));}let answerLine=paras.map(txt).find(x=>/^답/.test(x))||'',units=[...answerLine.matchAll(/(?:cm|mm|km|m)(?:²|³|2|3)?/g)].map(x=>x[0]);qs.push({number:+m[1],prompt:m[2],images:imgs,units:units.length?units:['']});}}
 qs.sort((a,b)=>a.number-b.number);if(!qs.length||qs.length>10||qs.some((q,i)=>q.number!==i+1))throw Error('1~10번의 연속된 표 문항을 확인하세요.');return {title,instruction,questions:qs,keys:qs.map(q=>q.units.map((u,j)=>keys[q.number]?.[j]?.value||''))};}
 function addImages(parent,q){for(let src of q.images||[]){if(!/^data:image\/(png|jpeg|gif|webp);base64,/.test(src))continue;let im=el('img');im.className='diagram';im.alt='문항 도형';im.src=src;parent.append(im);}}
-function upload(){clear();let s=section();s.append(el('h2','워드 시험지 등록'));let f=el('input');f.type='file';f.accept='.docx';s.append(f,button('뒤로',home,true));let preview=el('div');s.append(preview);f.onchange=async()=>{try{let d=await parseDoc(f.files[0]);preview.replaceChildren();let title=field(preview,'평가 제목',d.title),instruction=field(preview,'공통 안내',d.instruction);let inputs=[];for(let [i,q] of d.questions.entries()){let p=el('div');p.className='panel';p.append(el('h3',`${q.number}. ${q.prompt}`));addImages(p,q);inputs.push(q.units.map((u,j)=>field(p,`정답 ${j+1} ${u}`,d.keys[i][j])));preview.append(p);}preview.append(button('확인 후 시험지 등록',async()=>{let keys=inputs.map(a=>a.map(x=>x.value.trim()));if(keys.flat().some(x=>!/^[-+]?\d+(\.\d+)?$/.test(x)))throw Error('모든 정답을 숫자로 입력하세요.');await call('publish',{title:title.value,instruction:instruction.value,questions:d.questions,keys});await home();}));}catch(e){showError(e);}};}
+function upload(){
+  clear();const currentView=view;let s=section();s.append(el('h2','워드 시험지 일괄 등록'),el('p','DOCX 파일을 최대 10개까지 동시에 선택하세요. 시험지는 배포 대기 상태로 등록됩니다.'));
+  let f=el('input');f.type='file';f.accept='.docx';f.multiple=true;
+  let back=button('뒤로',home,true),summary=el('p'),preview=el('div'),controls=el('div'),entries=[],busy=false,generation=0;
+  s.append(f,back,summary,preview,controls);
+  let submit=button('확인 후 일괄 등록',async()=>{
+    if(busy)return;
+    let todo=entries.filter(x=>x.d&&!x.saved);
+    if(!todo.length)return;
+    for(let x of todo){
+      x.data={title:x.title.value.trim(),instruction:x.instruction.value,questions:x.d.questions,keys:x.inputs.map(r=>r.map(v=>v.value.trim()))};
+      if(!x.data.title||x.data.title.length>200||x.data.keys.flat().some(v=>!/^[-+]?\d+(\.\d+)?$/.test(v))){
+        x.details.open=true;throw Error(x.file.name+': 제목과 모든 숫자 정답을 확인하세요.');
+      }
+    }
+    if(!confirm(todo.length+'개 시험지를 배포 대기 상태로 등록할까요?'))return;
+    busy=true;f.disabled=true;back.disabled=true;submit.disabled=true;let count=0;
+    for(let x of todo){
+      x.status.textContent='등록 중…';
+      try{
+        await call('publish',x.data);x.saved=true;count++;
+        x.status.textContent='등록 완료';x.status.className='ok';
+        x.details.open=false;x.details.querySelectorAll('input').forEach(i=>i.disabled=true);
+      }catch(e){x.status.textContent='등록 실패: '+(e.message||e);x.status.className='bad';x.details.open=true;}
+    }
+    busy=false;back.disabled=false;
+    let left=entries.filter(x=>x.d&&!x.saved).length;
+    f.disabled=left>0;submit.disabled=!left;
+    summary.textContent='이번 등록 '+count+'개 · 전체 등록 완료 '+entries.filter(x=>x.saved).length+'개 · 미등록 '+entries.filter(x=>!x.saved).length+'개';
+    submit.textContent=left?'실패한 시험지 다시 등록':'등록 완료';
+    if(left)summary.textContent+=' (네트워크 오류인 경우 평가 목록에서 중복 여부 확인 후 재시도하세요.)';
+    if(!left&&entries.every(x=>x.saved))await home();
+  });submit.disabled=true;controls.append(submit);
+  f.onchange=async()=>{
+    if(busy)return;
+    let files=[...f.files],g=++generation;entries=[];preview.replaceChildren();submit.disabled=true;
+    if(files.length>10){summary.textContent='최대 10개까지 선택할 수 있습니다.';f.value='';return;}
+    files.sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true}));
+    summary.textContent=files.length+'개 파일 분석 중…';
+    for(let file of files){
+      let details=el('details');details.className='panel upload-preview';
+      let titleBar=el('summary'),label=el('strong',file.name+' · '),status=el('span','분석 중…');titleBar.append(label,status);details.append(titleBar);preview.append(details);
+      let x={file,details,status,saved:false};entries.push(x);
+      try{
+        let d=await parseDoc(file);
+        if(g!==generation||currentView!==view)return;
+        let base=file.name.replace(/\.docx$/i,'');
+        let name=files.length>1?base:(d.title||base);
+        x.d=d;x.title=field(details,'평가 제목',name);x.title.maxLength=200;
+        x.instruction=field(details,'공통 안내',d.instruction);x.inputs=[];
+        for(let [i,q] of d.questions.entries()){
+          let p=el('div');p.className='panel';p.append(el('h3',q.number+'. '+q.prompt));addImages(p,q);
+          x.inputs.push(q.units.map((u,j)=>field(p,'정답 '+(j+1)+' '+u,d.keys[i][j]??'')));details.append(p);
+        }
+        status.textContent=d.questions.length+'문항 · 정답 '+x.inputs.flat().length+'개';status.className='ok';details.open=files.length===1||x.inputs.flat().some(v=>!v.value.trim());
+      }catch(e){if(g!==generation||currentView!==view)return;delete x.d;status.textContent='인식 실패: '+(e.message||e);status.className='bad';details.open=true;}
+    }
+    if(g!==generation||currentView!==view)return;
+    let valid=entries.filter(x=>x.d).length;summary.textContent='선택 '+files.length+'개 · 인식 성공 '+valid+'개 · 실패 '+(files.length-valid)+'개. 각 파일을 펼쳐 문항과 정답을 확인하세요.';
+    if(valid<files.length)summary.textContent+=' 인식 실패 파일은 등록되지 않습니다.';
+    submit.disabled=!valid;submit.textContent=valid+'개 시험지 일괄 등록';
+  };
+}
 function localKey(){return 'ma_draft_'+session.id+'_'+eid;}function stash(){try{localStorage.setItem(localKey(),JSON.stringify(work));}catch(e){$('#status').textContent='기기 저장 공간 부족';}}function changed(){dirty=true;stash();let s=$('#status');if(s)s.textContent='기기에 임시 저장 · 서버 저장 중';clearTimeout(timer);timer=setTimeout(()=>save(false).catch(()=>{let s=$('#status');if(s)s.textContent='오프라인 · 기기에 임시 저장됨';}),700);}
 async function save(finish){clearTimeout(timer);const id=eid,key=localKey(),data=JSON.parse(JSON.stringify(work)),token=session.token;dirty=false;const job=()=>rpc('save',{t:token,eid:id,payload:data,finish});let result;try{let p=pending.catch(()=>{}).then(job);pending=p;result=await p;}catch(e){dirty=true;throw e;}if(result.submitted){localStorage.removeItem(key);if(eid===id&&exam){exam.submitted=result.submitted;exam.result=result.result;results();}}else if(eid===id&&!dirty){if(localStorage.getItem(key)===JSON.stringify(data))localStorage.removeItem(key);let s=$('#status');if(s)s.textContent='✓ 서버 자동 저장 완료';}return result;}
 async function openExam(id){eid=id;exam=await call('open',{eid:id});dirty=false;if(exam.submitted){localStorage.removeItem(localKey());return results();}work=exam.work||exam.questions.map(q=>({answers:q.units.map(()=>''),text:'',strokes:[]}));try{let local=JSON.parse(localStorage.getItem(localKey()));if(Array.isArray(local)&&local.length===exam.questions.length){work=local;dirty=true;}}catch{}index=0;renderQuestion();if(dirty)changed();}

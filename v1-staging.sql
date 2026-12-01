@@ -113,5 +113,57 @@ end; $$;
 revoke all on function assessment_private.ma_grade(jsonb,jsonb) from public,anon,authenticated;
 revoke all on function public.ma_open_v1(text,uuid),public.ma_sync_v1(text,uuid,timestamptz,uuid,jsonb,boolean) from public,authenticated;
 grant execute on function public.ma_open_v1(text,uuid),public.ma_sync_v1(text,uuid,timestamptz,uuid,jsonb,boolean) to anon;
+-- Explicit teacher recovery for unsubmitted attempts only. No installation-time record edits.
+create table if not exists assessment_private.recovery_audit_v1(
+  id uuid primary key default gen_random_uuid(),
+  exam uuid not null, student uuid not null, teacher uuid not null,
+  action text not null, prior_version timestamptz, performed_at timestamptz not null default now()
+);
+alter table assessment_private.recovery_audit_v1 enable row level security;
+revoke all on assessment_private.recovery_audit_v1 from public,anon,authenticated;
+
+create or replace function public.ma_teacher_draft_v1(t text,eid uuid,sid uuid)
+returns jsonb language plpgsql security definer
+set search_path=pg_catalog,assessment_private,extensions as $
+declare a accounts; x attempts; q jsonb; student_name text;
+begin
+  a:=who(t);
+  if a.role is distinct from 'teacher' then raise exception '권한 없음'; end if;
+  select s.name into student_name from accounts s where s.id=sid and s.owner=a.id and s.role='student';
+  if student_name is null then raise exception '우리 반 학생만 조회할 수 있습니다'; end if;
+  select e.questions into q from exams e where e.id=eid and ma_can_share(e.teacher,a.id);
+  if q is null then raise exception '권한 없음'; end if;
+  select * into x from attempts where exam=eid and student=sid;
+  if not found then raise exception '저장된 응시 기록 없음'; end if;
+  return jsonb_build_object('name',student_name,'questions',q,'work',x.work,'result',x.result,'submitted',x.submitted,'version',x.updated);
+end;
+$;
+create or replace function public.ma_teacher_finish_saved_v1(t text,eid uuid,sid uuid,expected_version timestamptz)
+returns jsonb language plpgsql security definer
+set search_path=pg_catalog,assessment_private,extensions
+set statement_timeout='12s' as $
+declare a accounts; x attempts; k jsonb; stamp timestamptz; graded jsonb;
+begin
+  a:=who(t);
+  if a.role is distinct from 'teacher' or expected_version is null then raise exception '권한 없음'; end if;
+  if not exists(select 1 from accounts s where s.id=sid and s.owner=a.id and s.role='student') then raise exception '우리 반 학생만 제출할 수 있습니다'; end if;
+  select e.keys into k from exams e where e.id=eid and ma_can_share(e.teacher,a.id) for share;
+  if not found then raise exception '권한 없음'; end if;
+  perform 1 from exam_distributions where exam=eid and teacher=a.id for share;
+  select * into x from attempts where exam=eid and student=sid for update;
+  if not found then raise exception '저장된 응시 기록 없음'; end if;
+  if x.submitted is not null then raise exception '이미 제출된 결과는 수정할 수 없습니다'; end if;
+  if x.updated is distinct from expected_version then raise exception '학생 답안이 변경되었습니다. 저장 답안을 다시 확인하세요'; end if;
+  if jsonb_typeof(x.work) is distinct from 'array' or jsonb_array_length(x.work)<>jsonb_array_length(k) then raise exception '저장 답안 형식 오류'; end if;
+  graded:=ma_grade(k,x.work); stamp:=greatest(clock_timestamp(),x.updated+interval '1 microsecond');
+  update attempts set result=graded,submitted=stamp,auto_submitted=true,updated=stamp where exam=eid and student=sid;
+  insert into recovery_audit_v1(exam,student,teacher,action,prior_version,performed_at)
+    values(eid,sid,a.id,'confirmed_saved_draft_submission',expected_version,stamp);
+  return jsonb_build_object('submitted',stamp,'result',graded);
+end;
+$;
+revoke all on function public.ma_teacher_draft_v1(text,uuid,uuid),public.ma_teacher_finish_saved_v1(text,uuid,uuid,timestamptz) from public,authenticated;
+grant execute on function public.ma_teacher_draft_v1(text,uuid,uuid),public.ma_teacher_finish_saved_v1(text,uuid,uuid,timestamptz) to anon;
+
 notify pgrst,'reload schema';
 commit;

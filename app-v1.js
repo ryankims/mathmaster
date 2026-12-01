@@ -179,23 +179,23 @@ function backupDraft(){
 }
 async function importDraft(){
   if(finalWanted||closing||submitFlight||exam?.submitted)throw Error('현재 답안을 가져올 수 없습니다.');
-  const f=el('input');f.type='file';f.accept='.json,application/json';f.onchange=async()=>{try{
+  const id=eid,token=session.token,ep=epoch;const f=el('input');f.type='file';f.accept='.json,application/json';f.onchange=async()=>{try{
     const file=f.files[0];if(!file)return;if(file.size>5000000)throw Error('백업 파일 용량 초과');
-    const data=JSON.parse(await file.text());
+    const data=JSON.parse(await file.text());if(!sameExam(id,token,ep)||finalWanted||closing)return;
     if(!MA1.scope(data,project,session.id,eid)||!MA1.valid(data.work,exam.questions))throw Error('이 계정과 시험에 해당하는 백업이 아닙니다.');
     if(!confirm('현재 기기 답안을 이 백업으로 바꿀까요? 서버 저장 내용과 다르면 자동 전송하지 않습니다.'))return;
     if(saveFlight)await saveFlight.catch(()=>{});
-    if(exam.submitted)return;
+    if(!sameExam(id,token,ep)||exam.submitted||finalWanted||closing)return;
     work=MA1.clone(data.work);pendingRequest=null;conflict=true;dirty=true;stash();renderQuestion();
   }catch(e){showError(e);}};f.click();
 }
 async function resolveConflict(){
   if(!conflict||exam.submitted)return;
-  const local=MA1.clone(work),id=eid,token=session.token,ep=epoch;
+  const id=eid,token=session.token,ep=epoch;
   const server=await call('open_v1',{eid:id});if(!sameExam(id,token,ep))return;
   if(server.submitted){backupRecord=envelope();acceptSubmitted(server,true);return;}
   if(!confirm('서버와 기기 답안이 다릅니다. 담임과 확인 후 현재 기기 답안을 기준으로 다시 동기화할까요?'))return;
-  baseWork=MA1.clone(server.work);baseVersion=server.version;work=local;pendingRequest=null;conflict=false;dirty=true;stash();renderQuestion();scheduleSave();
+  baseWork=MA1.clone(server.work);baseVersion=server.version;pendingRequest=null;conflict=false;finalWanted=false;dirty=true;stash();renderQuestion();scheduleSave();
 }
 async function leaveExam(){
   if(submitFlight)await submitFlight;
@@ -215,8 +215,8 @@ function acceptSubmitted(result,uncertain=false){
 async function sendPending(){
   const id=eid,token=session.token,ep=epoch,req=pendingRequest;
   const result=await rpc('sync_v1',{t:token,eid:id,...req});
-  if(!sameExam(id,token,ep))return result;
-  if(result.conflict){conflict=true;dirty=true;stash();throw Error('서버와 기기 답안이 다릅니다. 백업 후 담임에게 확인하세요.');}
+  if(!sameExam(id,token,ep)||exam.submitted)return result;
+  if(result.conflict){conflict=true;dirty=true;stash();if(!finalWanted)renderQuestion();throw Error('서버와 기기 답안이 다릅니다. 백업 후 담임에게 확인하세요.');}
   if(result.submitted){
     if(!Array.isArray(result.result))throw Error('제출 응답 형식 오류');
     const exact=result.accepted===true&&req.finish&&MA1.equal(MA1.apply(baseWork,req.changes),work);
@@ -275,16 +275,17 @@ function submitExam(){
   submitFlight=job;job.finally(()=>{if(submitFlight===job)submitFlight=null;}).catch(()=>{});return job;
 }
 async function openExam(id){
-  cancelTimer();epoch++;eid=id;exam=await call('open_v1',{eid:id});dirty=false;closing=false;revision=0;retryDelay=15000;pendingRequest=null;finalWanted=false;conflict=false;backupRecord=null;
+  if(exam&&!exam.submitted&&(dirty||pendingRequest||finalWanted||conflict)){if(!await leaveExam())return;}
+  cancelTimer();const ep=++epoch,token=session.token;const loaded=await call('open_v1',{eid:id});if(epoch!==ep||session?.token!==token)return;eid=id;exam=loaded;dirty=false;closing=false;revision=0;retryDelay=15000;pendingRequest=null;finalWanted=false;conflict=false;backupRecord=null;
   baseWork=MA1.clone(exam.work||[]);baseVersion=exam.version;work=MA1.clone(baseWork);
   if(!MA1.valid(work,exam.questions))throw Error('서버 답안 형식 확인 필요');
-  let local=await draftStore.get(localKey());
+  let local=await draftStore.get(localKey());if(!sameExam(id,token,ep))return;
   if(!local){try{const legacy=JSON.parse(localStorage.getItem('ma_draft_'+session.id+'_'+eid));if(MA1.valid(legacy,exam.questions))local={schema:1,project,student:session.id,exam:eid,work:legacy,version:null};}catch{}}
   if(MA1.scope(local,project,session.id,eid)&&!local.closed&&MA1.valid(local.work,exam.questions)){
     if(exam.submitted){if(!MA1.equal(local.work,baseWork)){backupRecord=local;exam.unsynced=true;}else draftStore.put(localKey(),{schema:1,project,student:session.id,exam:eid,closed:true,receipt:{submitted:exam.submitted,version:baseVersion}});}
     else{
       work=MA1.clone(local.work);const mode=MA1.recover(local,exam);conflict=mode==='conflict';finalWanted=!!local.finalWanted&&!conflict;
-      if(!conflict&&local.pending&&local.version===baseVersion&&local.pending.rid!==exam.last_request)pendingRequest=local.pending;
+      if(!conflict&&local.pending&&local.version===baseVersion&&local.pending.rid!==exam.last_request&&(!local.pending.finish||finalWanted))pendingRequest=local.pending;
       dirty=!MA1.equal(baseWork,work)||!!pendingRequest||finalWanted||conflict;stash();
     }
   }

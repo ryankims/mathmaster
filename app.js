@@ -351,16 +351,16 @@ async function report(e){
       for(let i=0;i<questions.length;i++){let val=r.result?.[i],td=el('td',typeof val!=='boolean'?'–':val?'○':'×');td.className=typeof val!=='boolean'?'muted':val?'ok':'bad';tr.append(td);}
       tr.append(el('td',r.submitted&&Array.isArray(r.result)?r.result.filter(x=>x===true).length+'/'+questions.length:'–'));
       let st=el('td'),pill=el('span',r.submitted?(r.auto_submitted?'자동 제출':'제출 완료'):(r.started?'응시 중':'미응시'));pill.className='state-pill '+(r.submitted?'state-done':r.started?'state-live':'state-idle');st.append(pill);tr.append(st);
-      let td=el('td');if(r.submitted)td.append(button('보기',()=>reportWork(e,r),true));else td.textContent='–';tr.append(td);table.append(tr);
+      let td=el('td');if(r.started||r.submitted)td.append(button(r.submitted?'보기':'저장 답안',()=>reportWork(e,r),true));else td.textContent='–';tr.append(td);table.append(tr);
     }
     wrap.append(table);s.append(wrap);
   }catch(err){if(view!==v)return;loading.remove();let message=el('div');message.className='report-error';message.append(el('strong','결과를 불러오지 못했습니다.'),el('p',String(err.message||err)),el('p','v0.8 SQL 업데이트가 적용되었는지 확인하세요.'),button('다시 시도',()=>report(e),true));s.append(message);}
 }
 async function reportWork(e,r){
-  clear();const v=view;let s=section();s.append(el('h2',r.name+' · 제출 풀이'),button('결과 목록',()=>report(e),true));let loading=el('p','풀이를 불러오는 중…');s.append(loading);
+  clear();const v=view;let s=section();s.append(el('h2',r.name+(r.submitted?' · 제출 풀이':' · 서버 저장 답안')),button('결과 목록',()=>report(e),true));let loading=el('p','풀이를 불러오는 중…');s.append(loading);
   try{
-    const data=await call('report_work',{eid:e.id,sid:r.id});if(view!==v)return;loading.remove();
-    if(!Array.isArray(data?.work)||!Array.isArray(data?.questions))throw Error('저장된 풀이 형식을 확인할 수 없습니다.');
+    const data=await call('teacher_draft_v1',{eid:e.id,sid:r.id});if(view!==v)return;loading.remove();
+    if(!Array.isArray(data?.work)||!Array.isArray(data?.questions))throw Error('저장된 풀이 형식을 확인할 수 없습니다.');if(!data.submitted){let warning=el('div');warning.className='report-error';warning.append(el('strong','미제출 · 서버에 저장된 내용만 표시'),el('p','학생 기기에만 남아 있는 최신 풀이가 있을 수 있습니다. 학생 화면과 대조하고 제출 여부를 결정하세요.'),button('이 저장 답안으로 제출',async()=>{if(!confirm('이 학생의 서버 저장 답안을 최종 제출하고 채점할까요? 미저장 내용은 반영되지 않으며 이미 제출된 기록은 수정하지 않습니다.'))return;await call('teacher_finish_saved_v1',{eid:e.id,sid:r.id,expected_version:data.version});await report(e);},true));s.append(warning);}
     data.questions.forEach((q,i)=>{const w=data.work[i]||{},val=data.result?.[i];let p=el('div');p.className='panel';let title=el('h3',q.number+'번 '+(typeof val!=='boolean'?'–':val?'○':'×'));title.className=val===true?'ok':val===false?'bad':'muted';p.append(title,el('p',q.prompt));let split=el('div');split.className='split';let left=el('div'),right=el('div');addImages(left,q);(q.units||['']).forEach((unit,j)=>left.append(el('p','제출 답 '+(j+1)+': '+(w.answers?.[j]||'미입력')+(w.answers?.[j]?' '+unit:''))));canvas(right,Array.isArray(w.strokes)?w.strokes:[],false);if(w.text)right.append(el('pre',w.text));split.append(left,right);p.append(split);s.append(p);});
   }catch(err){if(view!==v)return;loading.remove();let message=el('p','풀이 조회 오류: '+(err.message||err));message.className='error';s.append(message,button('다시 시도',()=>reportWork(e,r),true));}
 }

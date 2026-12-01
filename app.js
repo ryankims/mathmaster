@@ -5,8 +5,8 @@ function button(text,fn,secondary=false){let b=el('button',text);b.type='button'
 function section(parent=app){let s=el('section');parent.append(s);return s;}function field(parent,label,value='',type='text'){let l=el('label',label),i=el('input');i.type=type;i.value=value;parent.append(l,i);return i;}function clear(){clearTimeout(teacherRefresh);app.classList.remove('workspace-main');app.replaceChildren();view++;}function showError(e){alert(e.message||e);}
 async function rpc(name,args={}){
   if(!cfg.url||!cfg.anonKey)throw Error('Supabase 설정이 필요합니다. README를 참고하세요.');
-  const timed=name==='save'||name==='status',controller=timed?new AbortController():null;
-  const timeout=controller?setTimeout(()=>controller.abort(),name==='save'?18000:8000):null;
+  const timed=['save','status','list','report_summary','roster'].includes(name),controller=timed?new AbortController():null;
+  const timeout=controller?setTimeout(()=>controller.abort(),name==='save'?18000:name==='status'?8000:15000):null;
   try{
     let r=await fetch(cfg.url.replace(/\/$/,'')+'/rest/v1/rpc/ma_'+name,{method:'POST',headers:{apikey:cfg.anonKey,'Content-Type':'application/json'},body:JSON.stringify(args),...(controller?{signal:controller.signal}:{})});
     let data=await r.json().catch(()=>null);
@@ -29,7 +29,10 @@ async function home(){
   top.append(intro);
   if(teacher){let tools=el('div');tools.className='dashboard-actions';tools.append(button('시험지 등록',upload),button('학생 계정 관리',studentRoster,true));top.append(tools);}s.append(top);
   const loading=el('p','평가 목록을 불러오는 중…');loading.className='muted';s.append(loading);
-  const currentView=view;let list=await call('list');if(view!==currentView)return;loading.remove();
+  const currentView=view;let list;
+  try{list=await call('list');if(!Array.isArray(list))throw Error('평가 목록 응답 형식 오류');}
+  catch(e){if(view!==currentView)return;loading.remove();let message=el('div');message.className='report-error';message.append(el('strong','평가 목록을 불러오지 못했습니다.'),el('p',e.message||String(e)),el('p','시험지나 답안을 삭제하지 않았습니다. 서버 연결 상태를 확인한 후 다시 시도하세요.'),button('다시 시도',home,true));s.append(message);return;}
+  if(view!==currentView)return;loading.remove();
   list.sort((a,b)=>String(a.title).localeCompare(String(b.title),'ko',{numeric:true,sensitivity:'base'}));
   let metrics=el('div');metrics.className='metrics';
   const stats=teacher?[['전체 시험지',list.length,'neutral'],['배포 중',list.filter(e=>e.distributed&&!e.closing_at).length,'live'],['종료',list.filter(e=>e.ended_at).length,'neutral']]:[['전체 평가',list.length,'neutral'],['응시 가능',list.filter(e=>!e.submitted).length,'live'],['제출 완료',list.filter(e=>e.submitted).length,'neutral']];
@@ -323,7 +326,7 @@ async function pollExamStatus(){
   }catch(e){/* Autosave and submission retry retain the draft. */}
   finally{statusBusy=false;}
 }
-async function statusLoop(){try{await pollExamStatus();}finally{setTimeout(statusLoop,1400+Math.random()*700);}}
+async function statusLoop(){try{if(session?.role==='student'&&exam&&!exam.submitted)await pollExamStatus();}finally{setTimeout(statusLoop,2800+Math.random()*1000);}}
 setTimeout(statusLoop,Math.random()*1200);
 
 window.addEventListener('online',()=>{if(dirty&&exam&&!exam.submitted){if(closing)save(true).catch(()=>{});else scheduleSave(300+Math.random()*1000);}});window.addEventListener('pagehide',()=>{if(dirty&&exam)stash();});try{session=JSON.parse(sessionStorage.getItem('ma_session'));}catch{}if(session)home().catch(()=>{session=null;sessionStorage.removeItem('ma_session');login();});else login();

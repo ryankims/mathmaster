@@ -1,12 +1,14 @@
 'use strict';
 const $=s=>document.querySelector(s), el=(tag,txt)=>{let e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e;}, app=$('#app');
-const cfg=window.MA_CONFIG||{};let session=null,exam=null,eid=null,work=[],index=0,timer=null,saveFlight=null,submitFlight=null,revision=0,retryDelay=2500,view=0,draw=null,dirty=false,closing=false,statusBusy=false,teacherRefresh=null;
+const rawCfg=window.MA_CONFIG||{};const cfg=String(rawCfg.url||'').includes('dvzfjzsjxykbhivbabnz')?{}:rawCfg; // test branch refuses the production project
+const draftStore=MA1.createStore(localStorage,window.indexedDB);const project=String(cfg.url||'').replace(/\/$/,'');let session=null,exam=null,eid=null,work=[],index=0,timer=null,saveFlight=null,submitFlight=null,revision=0,retryDelay=2500,view=0,draw=null,dirty=false,closing=false,statusBusy=false,teacherRefresh=null;
+let baseWork=[],baseVersion=null,pendingRequest=null,finalWanted=false,conflict=false,localDurable=false,localJob=Promise.resolve(false),localSeq=0,epoch=0,backupRecord=null;
 function button(text,fn,secondary=false){let b=el('button',text);b.type='button';if(secondary)b.className='secondary';b.onclick=async()=>{try{await fn();}catch(e){alert(e.message||e);}};return b;}
 function section(parent=app){let s=el('section');parent.append(s);return s;}function field(parent,label,value='',type='text'){let l=el('label',label),i=el('input');i.type=type;i.value=value;parent.append(l,i);return i;}function clear(){clearTimeout(teacherRefresh);app.classList.remove('workspace-main');app.replaceChildren();view++;}function showError(e){alert(e.message||e);}
 async function rpc(name,args={}){
   if(!cfg.url||!cfg.anonKey)throw Error('Supabase 설정이 필요합니다. README를 참고하세요.');
-  const timed=['save','status','list','report_summary','roster'].includes(name),controller=timed?new AbortController():null;
-  const timeout=controller?setTimeout(()=>controller.abort(),name==='save'?18000:name==='status'?8000:15000):null;
+  const timed=['save','sync_v1','open_v1','status','list','report_summary','roster'].includes(name),controller=timed?new AbortController():null;
+  const timeout=controller?setTimeout(()=>controller.abort(),name==='save'||name==='sync_v1'?18000:name==='status'?8000:15000):null;
   try{
     let r=await fetch(cfg.url.replace(/\/$/,'')+'/rest/v1/rpc/ma_'+name,{method:'POST',headers:{apikey:cfg.anonKey,'Content-Type':'application/json'},body:JSON.stringify(args),...(controller?{signal:controller.signal}:{})});
     let data=await r.json().catch(()=>null);
@@ -19,9 +21,9 @@ async function rpc(name,args={}){
 function call(name,args={}){return rpc(name,{t:session.token,...args});}
 function login(){clear();$('#user').replaceChildren();let s=section();s.className='login';let mark=el('div','∑');mark.className='login-mark';s.append(mark,el('h1','MathMaster'),el('p','우리 반 수학 평가 · 발급받은 계정으로 로그인하세요.'));let id=field(s,'아이디'),pw=field(s,'비밀번호','','password');let b=button('로그인',async()=>{let auth=await rpc('login',{p_login:id.value,p_password:pw.value});if(auth.error)throw Error(auth.error);session={...auth,login:id.value.trim().toLowerCase()};sessionStorage.setItem('ma_session',JSON.stringify(session));await home();});s.append(b);pw.onkeydown=e=>{if(e.key==='Enter')b.click();};if(!cfg.url)s.append(el('p','초기 설정 전입니다. config.js에 Supabase 프로젝트 정보를 입력하세요.'));}
 async function home(){
-  if(submitFlight)await submitFlight;if(dirty&&exam&&!exam.submitted){stash();await save(false).catch(()=>{});}clearTimeout(timer);exam=null;dirty=false;clear();
+  if(!await leaveExam())return;clear();
   let u=$('#user'),identity=el('span',session.name);identity.className='identity';
-  u.replaceChildren(identity,button('로그아웃',async()=>{if(submitFlight)await submitFlight;if(dirty&&exam&&!exam.submitted){if(!stash())throw Error('답안을 기기에 저장하지 못했습니다. 로그아웃하지 마세요.');await save(false).catch(()=>{});}await call('logout');clearTimeout(timer);exam=null;dirty=false;sessionStorage.removeItem('ma_session');session=null;login();},true));
+  u.replaceChildren(identity,button('로그아웃',async()=>{if(!await leaveExam())return;await call('logout');sessionStorage.removeItem('ma_session');session=null;login();},true));
   const teacher=session.role==='teacher',s=section();s.classList.add('dashboard');
   const top=el('div');top.className='dashboard-top';const intro=el('div');
   let kicker=el('p',teacher?'TEACHER WORKSPACE':'STUDENT WORKSPACE');kicker.className='eyebrow';
@@ -52,7 +54,7 @@ async function home(){
       if(!e.closing_at&&!e.ended_at){
         let deploy=button(e.distributed?'중지':'배포',async()=>{if(!confirm(e.distributed?'배포를 중지할까요? 제출된 결과는 유지됩니다.':'우리 반 학생에게 이 평가를 배포할까요?'))return;await call('distribute',{eid:e.id,enabled:!e.distributed});await home();},e.distributed);
         deploy.title=e.distributed?'배포 일시 중지':'우리 반 학생에게 배포';deploy.classList.add(e.distributed?'pause-button':'deploy-button');actions.append(deploy);
-        if(e.distributed){let end=button('평가 종료',async()=>{if(!confirm('평가를 종료하면 10초 동안 마지막 저장을 받은 뒤 응시 기록이 있는 미제출 학생을 자동 채점합니다. 종료 후 다시 응시할 수 없습니다. 계속할까요?'))return;end.disabled=true;try{await call('end_exam',{eid:e.id});await home();}finally{end.disabled=false;}});end.className='finish-button';end.title='평가 종료 및 자동 제출';actions.append(end);}
+        if(e.distributed){let end=button('평가 종료',async()=>{if(!confirm('평가를 종료하면 45초 동안 마지막 저장을 받은 뒤 응시 기록이 있는 미제출 학생을 자동 채점합니다. 종료 후 다시 응시할 수 없습니다. 계속할까요?'))return;end.disabled=true;try{await call('end_exam',{eid:e.id});await home();}finally{end.disabled=false;}});end.className='finish-button';end.title='평가 종료 및 자동 제출';actions.append(end);}
       }
       actions.append(button('결과',()=>report(e),true));
       if(e.is_owner!==false){let del=button('삭제',async()=>{if(!confirm('「'+e.title+'」 평가를 삭제할까요? 삭제 후 복구할 수 없습니다.'))return;await call('delete_exam',{eid:e.id});await home();},true);del.className='danger-button';del.disabled=!!e.distributed||e.can_delete===false;del.title=del.disabled?'모든 학급 배포 중지 및 학생 작성 기록이 없는 경우만 삭제 가능':'시험지 삭제';actions.append(del);}
@@ -145,101 +147,149 @@ function upload(){
     submit.disabled=!valid;submit.textContent=valid+'개 시험지 일괄 등록';
   };
 }
-function localKey(){return 'ma_draft_'+session.id+'_'+eid;}
+function localKey(){return MA1.key(project,session.id,eid);}
 function setSaveStatus(message,kind=''){let s=$('#status');if(s){s.textContent=message;s.dataset.kind=kind;}}
+function envelope(){return {schema:1,project,student:session.id,exam:eid,version:baseVersion,work:MA1.clone(work),pending:pendingRequest?MA1.clone(pendingRequest):null,finalWanted,conflict};}
 function stash(){
-  try{localStorage.setItem(localKey(),JSON.stringify(work));return true;}
-  catch(e){setSaveStatus('기기 저장 공간 부족 · 창을 닫지 마세요','error');return false;}
+  if(!exam||exam.submitted)return false;
+  const seq=++localSeq,write=draftStore.put(localKey(),envelope());localDurable=write.local;
+  localJob=write.done.then(ok=>{if(seq===localSeq){localDurable=ok;if(!ok)setSaveStatus('기기 저장 실패 · 답안 백업 후 창을 닫지 마세요','error');}return ok;});
+  return write.local;
 }
-function sameExam(id,token){return !!exam&&eid===id&&session?.token===token;}
-function scheduleSave(delay=900){clearTimeout(timer);if(!dirty||closing||submitFlight||exam?.submitted)return;timer=setTimeout(()=>save(false).catch(()=>{}),delay);}
+async function flushLocal(){stash();return localDurable||await localJob;}
+function sameExam(id,token,ep=epoch){return !!exam&&eid===id&&session?.token===token&&epoch===ep;}
+function cancelTimer(){clearTimeout(timer);timer=null;}
+function scheduleSave(delay=15000+Math.random()*3000){
+  if(timer!==null||!dirty||closing||conflict||finalWanted||submitFlight||exam?.submitted)return;
+  timer=setTimeout(()=>{timer=null;save(false).catch(()=>{});},delay);
+}
 function changed(){
-  if(closing||submitFlight||exam?.submitted)return;
-  revision++;dirty=true;const stored=stash();
-  if(stored)setSaveStatus('기기에 임시 저장 · 서버 저장 대기');
+  if(closing||submitFlight||finalWanted||exam?.submitted)return;
+  revision++;dirty=true;const local=stash();
+  if(local)setSaveStatus(conflict?'다른 기기와 답안 충돌 · 백업 필요':'기기에 저장 · 서버 동기화 대기',conflict?'error':'');
+  else setSaveStatus('기기 저장 확인 중');
   scheduleSave();
 }
-function keepUnconfirmedDraft(key){
-  try{const local=localStorage.getItem(key);if(local!==null)localStorage.setItem(key+'_unconfirmed',local);}catch{}
+function backupDraft(){
+  const record=exam?.submitted?backupRecord:envelope();if(!record||!Array.isArray(record.work))throw Error('백업할 답안이 없습니다.');
+  if(!confirm('학생 답안이 포함됩니다. 학교에서 허용한 보관 장소에만 저장하고 담임에게 전달하세요.'))return;
+  const payload={schema:1,project:record.project,student:record.student,exam:record.exam,work:record.work,version:record.version||null,exportedAt:new Date().toISOString()};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(payload)],{type:'application/json'}));
+  let link=el('a');link.href=url;link.download='mathmaster-draft-'+String(session.login||'student').replace(/[^0-9a-z_-]/gi,'')+'-'+eid+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function acceptSubmitted(result,key,uncertain=false){
-  clearTimeout(timer);dirty=false;closing=false;
-  if(uncertain){exam.unsynced=true;keepUnconfirmedDraft(key);}
-  try{if(!uncertain||localStorage.getItem(key+'_unconfirmed')!==null)localStorage.removeItem(key);}catch{}
-  exam.submitted=result.submitted;exam.result=result.result;exam.auto_submitted=result.auto_submitted;
-  results();
+async function importDraft(){
+  if(finalWanted||closing||submitFlight||exam?.submitted)throw Error('현재 답안을 가져올 수 없습니다.');
+  const f=el('input');f.type='file';f.accept='.json,application/json';f.onchange=async()=>{try{
+    const file=f.files[0];if(!file)return;if(file.size>5000000)throw Error('백업 파일 용량 초과');
+    const data=JSON.parse(await file.text());
+    if(!MA1.scope(data,project,session.id,eid)||!MA1.valid(data.work,exam.questions))throw Error('이 계정과 시험에 해당하는 백업이 아닙니다.');
+    if(!confirm('현재 기기 답안을 이 백업으로 바꿀까요? 서버 저장 내용과 다르면 자동 전송하지 않습니다.'))return;
+    if(saveFlight)await saveFlight.catch(()=>{});
+    if(exam.submitted)return;
+    work=MA1.clone(data.work);pendingRequest=null;conflict=true;dirty=true;stash();renderQuestion();
+  }catch(e){showError(e);}};f.click();
+}
+async function resolveConflict(){
+  if(!conflict||exam.submitted)return;
+  const local=MA1.clone(work),id=eid,token=session.token,ep=epoch;
+  const server=await call('open_v1',{eid:id});if(!sameExam(id,token,ep))return;
+  if(server.submitted){backupRecord=envelope();acceptSubmitted(server,true);return;}
+  if(!confirm('서버와 기기 답안이 다릅니다. 담임과 확인 후 현재 기기 답안을 기준으로 다시 동기화할까요?'))return;
+  baseWork=MA1.clone(server.work);baseVersion=server.version;work=local;pendingRequest=null;conflict=false;dirty=true;stash();renderQuestion();scheduleSave();
+}
+async function leaveExam(){
+  if(submitFlight)await submitFlight;
+  if(saveFlight)await saveFlight.catch(()=>{});
+  if(exam&&!exam.submitted&&(dirty||pendingRequest||finalWanted||conflict)){
+    if(!await flushLocal()){alert('답안을 기기에 저장하지 못했습니다. 먼저 답안 백업을 하세요.');return false;}
+  }
+  cancelTimer();epoch++;exam=null;dirty=false;closing=false;pendingRequest=null;finalWanted=false;conflict=false;return true;
+}
+function acceptSubmitted(result,uncertain=false){
+  cancelTimer();dirty=false;closing=false;
+  if(uncertain){backupRecord=backupRecord||envelope();exam.unsynced=true;draftStore.put(localKey(),backupRecord);}
+  else{backupRecord=null;draftStore.put(localKey(),{schema:1,project,student:session.id,exam:eid,closed:true,receipt:{submitted:result.submitted,version:result.version||baseVersion}});try{localStorage.removeItem('ma_draft_'+session.id+'_'+eid);}catch{}}
+  finalWanted=false;pendingRequest=null;
+  exam.submitted=result.submitted;exam.result=result.result;exam.auto_submitted=result.auto_submitted;results();
+}
+async function sendPending(){
+  const id=eid,token=session.token,ep=epoch,req=pendingRequest;
+  const result=await rpc('sync_v1',{t:token,eid:id,...req});
+  if(!sameExam(id,token,ep))return result;
+  if(result.conflict){conflict=true;dirty=true;stash();throw Error('서버와 기기 답안이 다릅니다. 백업 후 담임에게 확인하세요.');}
+  if(result.submitted){
+    if(!Array.isArray(result.result))throw Error('제출 응답 형식 오류');
+    const exact=result.accepted===true&&req.finish&&MA1.equal(MA1.apply(baseWork,req.changes),work);
+    acceptSubmitted(result,!exact);return result;
+  }
+  if(result.accepted!==true||typeof result.version!=='string'||req.finish)throw Error('저장 완료 응답을 확인할 수 없습니다.');
+  baseWork=MA1.apply(baseWork,req.changes);baseVersion=result.version;pendingRequest=null;
+  dirty=!MA1.equal(baseWork,work);stash();
+  setSaveStatus(dirty?'기기에 저장 · 다음 동기화 대기':'✓ 서버 저장 완료',dirty?'':'ok');return result;
 }
 async function performSave(finish){
-  const id=eid,key=localKey(),data=JSON.parse(JSON.stringify(work)),token=session.token,sentRevision=revision;
-  const result=await rpc('save',{t:token,eid:id,payload:data,finish});
-  if(!sameExam(id,token))return result;
-  if(result.submitted){
-    if(!Array.isArray(result.result))throw Error('제출 결과를 확인하지 못했습니다.');
-    acceptSubmitted(result,key,result.accepted===false&&(dirty||!!localStorage.getItem(key)));
-  }else{
-    if(finish)throw Error('서버의 제출 완료 응답이 없습니다.');
-    if(revision===sentRevision){dirty=false;try{if(localStorage.getItem(key)===JSON.stringify(data))localStorage.removeItem(key);}catch{}setSaveStatus('✓ 서버 저장 완료','ok');}
-  }
-  return result;
+  if(conflict)throw Error('답안 충돌을 먼저 해결해야 합니다.');
+  if(pendingRequest){const p=await sendPending();if(exam.submitted||!finish)return p;}
+  const changes=MA1.diff(baseWork,work);
+  if(!finish&&!changes.length){dirty=false;return null;}
+  pendingRequest={base_version:baseVersion,rid:crypto.randomUUID(),changes,finish};
+  // Persist request identity before network transmission; retries reuse identical bytes.
+  if(!await flushLocal())throw Error('제출 요청을 기기에 보존하지 못했습니다. 먼저 답안 백업을 하세요.');
+  return sendPending();
 }
 function save(finish){
   if(finish)return submitExam();
-  if(submitFlight)return submitFlight;
+  if(submitFlight||finalWanted)return submitFlight||Promise.resolve(null);
   if(saveFlight)return saveFlight;
-  if(!exam||exam.submitted||!dirty||closing)return Promise.resolve(null);
-  clearTimeout(timer);const id=eid,token=session.token;
-  const job=(async()=>{
-    try{const res=await performSave(false);retryDelay=2500;return res;}
-    catch(e){if(sameExam(id,token)&&!exam.submitted){dirty=true;const stored=stash();setSaveStatus((stored?'기기에 임시 저장됨':'기기 저장 실패 · 창을 닫지 마세요')+' · '+e.message,'error');retryDelay=Math.min(12000,retryDelay*1.6);}throw e;}
-  })();
-  saveFlight=job;
-  job.finally(()=>{if(saveFlight===job)saveFlight=null;if(sameExam(id,token)&&dirty&&!closing&&!submitFlight&&!exam.submitted)scheduleSave(retryDelay+Math.random()*1000);}).catch(()=>{});
-  return job;
+  if(!exam||exam.submitted||!dirty||closing||conflict)return Promise.resolve(null);
+  cancelTimer();const id=eid,token=session.token,ep=epoch;
+  const job=(async()=>{try{const res=await performSave(false);retryDelay=15000;return res;}
+    catch(e){if(sameExam(id,token,ep)&&!exam.submitted){dirty=true;stash();setSaveStatus(e.message+' · 답안은 기기에 보존 시 다시 전송 가능','error');retryDelay=Math.min(60000,Math.max(15000,retryDelay*1.6));}throw e;}})();
+  saveFlight=job;job.finally(()=>{if(saveFlight===job)saveFlight=null;if(sameExam(id,token,ep)&&dirty&&!closing&&!submitFlight&&!exam.submitted)scheduleSave(retryDelay+Math.random()*3000);}).catch(()=>{});return job;
 }
-function lockSubmission(){app.querySelectorAll('button,input,textarea').forEach(x=>x.disabled=true);app.querySelectorAll('canvas').forEach(x=>x.style.pointerEvents='none');}
+function lockSubmission(){
+  app.querySelectorAll('button,input,textarea').forEach(x=>x.disabled=true);
+  app.querySelectorAll('canvas').forEach(x=>x.style.pointerEvents='none');
+}
+function pendingPanel(message){
+  app.querySelector('.submit-error')?.remove();const box=el('div');box.className='submit-error';
+  box.append(el('strong','제출 확인 대기'),el('p',message),el('p','서버 제출 완료가 확인되지 않았습니다. 저장에 성공한 기기 답안은 유지됩니다.'),button('제출 다시 시도',()=>save(true)),button('답안 백업',backupDraft,true),button('목록',home,true));
+  if(conflict&&!closing)box.append(button('답안 충돌 확인',resolveConflict,true));
+  app.querySelector('.student-workspace')?.append(box);
+}
 function submitExam(){
   if(submitFlight)return submitFlight;
   if(!exam||exam.submitted)return Promise.resolve(null);
-  const id=eid,token=session.token,key=localKey();clearTimeout(timer);stash();dirty=true;lockSubmission();setSaveStatus('최종 제출 중 · 창을 닫지 마세요','busy');
-  const job=(async()=>{
-    try{
-      if(saveFlight)await saveFlight.catch(()=>{});
-      if(!sameExam(id,token)||exam.submitted)return;
-      for(let attempt=0;attempt<3;attempt++){
-        try{return await performSave(true);}
-        catch(err){
-          if(!sameExam(id,token)||exam.submitted)return;
-          // A lost response may mean the server already accepted the submission.
-          try{
-            const st=await rpc('status',{t:token,eid:id});
-            if(!sameExam(id,token)||exam.submitted)return;
-            if(st.submitted&&Array.isArray(st.result)){acceptSubmitted(st,key,true);return st;}
-          }catch{}
-          if(!err.transient||attempt===2)throw err;
-          setSaveStatus('서버 연결 재시도 중 · '+(attempt+1)+'/2','busy');
-          await new Promise(resolve=>setTimeout(resolve,700+attempt*1000+Math.random()*600));
-        }
-      }
-    }catch(e){
-      if(!sameExam(id,token)||exam.submitted)return;
-      dirty=true;const stored=stash();
-      if(!closing)renderQuestion();else lockSubmission();
-      setSaveStatus((stored?'제출 실패 · 답안은 기기에 보관됨':'제출 실패 · 창을 닫지 마세요')+' · '+e.message,'error');
-      const message=el('div');message.className='submit-error';message.append(el('strong','아직 제출되지 않았습니다.'),el('p',e.message),el('p',stored?'작성한 답안과 계산 과정은 이 기기에 남아 있습니다. 같은 시험에서 다시 제출할 수 있습니다.':'기기 저장에 실패했습니다. 현재 화면을 닫지 마세요.'));
-      if(!closing)message.append(button('제출 다시 시도',()=>save(true)));
-      app.querySelector('.student-workspace')?.append(message);
+  if(conflict){pendingPanel('답안 충돌을 먼저 해결하세요.');return Promise.resolve(null);}
+  const id=eid,token=session.token,ep=epoch;cancelTimer();finalWanted=true;dirty=true;lockSubmission();setSaveStatus('최종 제출 중 · 창을 닫지 마세요','busy');
+  const job=(async()=>{try{
+    if(!await flushLocal())throw Error('기기 저장 실패 · 답안을 백업하세요');
+    if(saveFlight)await saveFlight.catch(()=>{});
+    if(!sameExam(id,token,ep)||exam.submitted)return;
+    for(let i=0;i<3;i++){
+      try{return await performSave(true);}
+      catch(e){if(!sameExam(id,token,ep)||exam.submitted)return;if(conflict||!e.transient||i===2)throw e;
+        setSaveStatus('최종 제출 재시도 중 '+(i+1)+'/2','busy');await new Promise(r=>setTimeout(r,1200+i*2000+Math.random()*1500));}
     }
-  })();
-  submitFlight=job;
-  job.finally(()=>{if(submitFlight===job)submitFlight=null;if(sameExam(id,token)&&dirty&&!closing&&!exam.submitted)scheduleSave(4000+Math.random()*1000);}).catch(()=>{});
-  return job;
+  }catch(e){if(!sameExam(id,token,ep)||exam.submitted)return;dirty=true;stash();setSaveStatus(e.message,'error');pendingPanel(e.message);}})();
+  submitFlight=job;job.finally(()=>{if(submitFlight===job)submitFlight=null;}).catch(()=>{});return job;
 }
 async function openExam(id){
-  eid=id;exam=await call('open',{eid:id});dirty=false;closing=false;revision=0;retryDelay=2500;
-  if(exam.submitted){try{if(localStorage.getItem(localKey())){keepUnconfirmedDraft(localKey());exam.unsynced=true;if(localStorage.getItem(localKey()+'_unconfirmed')!==null)localStorage.removeItem(localKey());}}catch{}return results();}
-  work=Array.isArray(exam.work)&&exam.work.length===exam.questions.length?exam.work:exam.questions.map(q=>({answers:q.units.map(()=>''),text:'',strokes:[]}));
-  try{let local=JSON.parse(localStorage.getItem(localKey()));if(Array.isArray(local)&&local.length===exam.questions.length){work=local;dirty=true;}}catch{}
-  index=0;renderQuestion();if(dirty)changed();
+  cancelTimer();epoch++;eid=id;exam=await call('open_v1',{eid:id});dirty=false;closing=false;revision=0;retryDelay=15000;pendingRequest=null;finalWanted=false;conflict=false;backupRecord=null;
+  baseWork=MA1.clone(exam.work||[]);baseVersion=exam.version;work=MA1.clone(baseWork);
+  if(!MA1.valid(work,exam.questions))throw Error('서버 답안 형식 확인 필요');
+  let local=await draftStore.get(localKey());
+  if(!local){try{const legacy=JSON.parse(localStorage.getItem('ma_draft_'+session.id+'_'+eid));if(MA1.valid(legacy,exam.questions))local={schema:1,project,student:session.id,exam:eid,work:legacy,version:null};}catch{}}
+  if(MA1.scope(local,project,session.id,eid)&&!local.closed&&MA1.valid(local.work,exam.questions)){
+    if(exam.submitted){if(!MA1.equal(local.work,baseWork)){backupRecord=local;exam.unsynced=true;}else draftStore.put(localKey(),{schema:1,project,student:session.id,exam:eid,closed:true,receipt:{submitted:exam.submitted,version:baseVersion}});}
+    else{
+      work=MA1.clone(local.work);const mode=MA1.recover(local,exam);conflict=mode==='conflict';finalWanted=!!local.finalWanted&&!conflict;
+      if(!conflict&&local.pending&&local.version===baseVersion&&local.pending.rid!==exam.last_request)pendingRequest=local.pending;
+      dirty=!MA1.equal(baseWork,work)||!!pendingRequest||finalWanted||conflict;stash();
+    }
+  }
+  if(exam.submitted)return results();
+  index=0;renderQuestion();if(finalWanted){lockSubmission();pendingPanel('이전에 제출을 시도한 답안이 남아 있습니다. 다시 제출하세요.');}else if(dirty)scheduleSave();
 }
 function results(){
   clear();let s=section();
@@ -249,7 +299,7 @@ function results(){
   exam.result.forEach((v,i)=>{let b=button((i+1)+'번 '+(v?'○':'×'),()=>openReview(i),true);b.className='result review-result '+(v?'ok':'bad');b.setAttribute('aria-label',(i+1)+'번 '+(v?'정답':'오답')+' · 제출 답안 보기');row.append(b);});
   s.append(row);
   if(exam.unsynced)s.append(el('p','종료 시 서버에 저장된 답안으로 채점했습니다. 전송되지 않은 마지막 입력은 반영되지 않았을 수 있습니다.'));
-  s.append(button('내가 푼 문제 다시 보기',()=>openReview(0)),button('평가 목록',home,true));
+  if(backupRecord)s.append(button('미확인 기기 답안 백업',backupDraft,true));s.append(button('내가 푼 문제 다시 보기',()=>openReview(0)),button('평가 목록',home,true));
 }
 async function openReview(i){
   if(session?.role!=='student'||!exam?.submitted)return;
@@ -280,8 +330,8 @@ function renderReview(snapshot,i){
   let note=el('p','서버에 최종 제출된 내용입니다. 답안 수정이나 재제출은 할 수 없으며 실제 정답은 공개하지 않습니다.');note.className='muted small';s.append(note);
 }
 function paint(c,strokes){let ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);for(let st of strokes||[]){if(!st.points?.length)continue;ctx.globalCompositeOperation=st.erase?'destination-out':'source-over';ctx.strokeStyle='#163a60';ctx.lineWidth=st.erase?25:3;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();let p=st.points[0];ctx.moveTo(p[0]*c.width,p[1]*c.height);ctx.lineTo(p[0]*c.width+.1,p[1]*c.height+.1);for(let pt of st.points.slice(1))ctx.lineTo(pt[0]*c.width,pt[1]*c.height);ctx.stroke();}ctx.globalCompositeOperation='source-over';}
-function canvas(parent,strokes,editable=true){let box=el('div');box.className='paper';let c=el('canvas');c.width=800;c.height=520;box.append(c);if(!editable){parent.append(box);paint(c,strokes);return;}let erase=false,active=null,redo=[];let tools=el('div');tools.className='pen-tools';let pen=button('펜',()=>{erase=false;pen.classList.add('tool-selected');rubber.classList.remove('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');},true),rubber=button('지우개',()=>{erase=true;rubber.classList.add('tool-selected');pen.classList.remove('tool-selected');rubber.setAttribute('aria-pressed','true');pen.setAttribute('aria-pressed','false');},true);pen.classList.add('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');tools.append(pen,rubber,button('실행 취소',()=>{if(strokes.length)redo.push(strokes.pop());paint(c,strokes);changed();},true),button('다시 실행',()=>{if(redo.length)strokes.push(redo.pop());paint(c,strokes);changed();},true),button('전체 지우기',()=>{if(confirm('계산 공간을 지울까요?')){strokes.splice(0);redo=[];paint(c,strokes);changed();}},true));parent.append(tools,box);let point=e=>{let r=c.getBoundingClientRect();return [Math.round((e.clientX-r.left)/r.width*10000)/10000,Math.round((e.clientY-r.top)/r.height*10000)/10000];};c.onpointerdown=e=>{if(closing||submitFlight||exam?.submitted||active!==null)return;c.setPointerCapture(e.pointerId);active=e.pointerId;redo=[];strokes.push({erase,points:[point(e)]});paint(c,strokes);changed();};c.onpointermove=e=>{if(closing||submitFlight||exam?.submitted||active!==e.pointerId)return;strokes.at(-1).points.push(point(e));paint(c,strokes);};c.onpointerup=c.onpointercancel=e=>{if(active===e.pointerId){active=null;changed();}};paint(c,strokes);}
-function renderQuestion(){clear();let q=exam.questions[index],w=work[index],s=section(),bar=el('div');bar.className='bar';let status=el('span',dirty?'기기에 임시 저장':'자동 저장');status.id='status';status.className='muted';bar.append(el('h2',exam.title),status);s.append(bar,el('p',exam.instruction));let nav=el('div');nav.className='tabs';exam.questions.forEach((_,i)=>{let b=button(String(i+1),()=>{index=i;renderQuestion();},i!==index);if(i===index)b.classList.add('active');if(work[i].answers.every(x=>x.trim()))b.classList.add('done');nav.append(b);});s.append(nav);let split=el('div');split.className='split';let left=el('div'),right=el('div');left.className=right.className='panel';left.append(el('h3',`${q.number}. ${q.prompt}`));addImages(left,q);q.units.forEach((unit,j)=>{let row=el('div');row.className='answer';let i=el('input');i.inputMode='decimal';i.placeholder='숫자 입력';i.value=w.answers[j]||'';i.oninput=()=>{w.answers[j]=i.value;changed();};row.append(el('strong',q.units.length>1?`답 (${j+1})`:'답'),i,el('span',unit));left.append(row);});workspace(s,left,right,'계산 공간');canvas(right,w.strokes);let text=el('textarea');text.placeholder='키보드로 풀이를 입력해도 됩니다.';text.value=w.text;text.oninput=()=>{w.text=text.value;changed();};let typing=el('details');typing.className='typing-work';typing.open=!!w.text;typing.append(el('summary','키보드로 풀이 입력'),text);right.append(typing);split.append(left,right);s.append(split);let foot=el('div');foot.className='bar exam-footer';let prev=button('← 이전',()=>{index--;renderQuestion();},true),next=button('다음 →',()=>{index++;renderQuestion();});prev.disabled=index===0;next.disabled=index===exam.questions.length-1;foot.append(prev,next,button('목록',home,true),button('최종 제출',async()=>{let n=work.filter(w=>w.answers.some(a=>!a.trim())).length;if(confirm((n?`미완료 문항 ${n}개가 있습니다. `:'')+'제출하면 수정할 수 없습니다. 제출할까요?'))await save(true);}));s.append(foot);}
+function canvas(parent,strokes,editable=true){let box=el('div');box.className='paper';let c=el('canvas');c.width=800;c.height=520;box.append(c);if(!editable){parent.append(box);paint(c,strokes);return;}let erase=false,active=null,redo=[],lastPointSave=0;let tools=el('div');tools.className='pen-tools';let pen=button('펜',()=>{erase=false;pen.classList.add('tool-selected');rubber.classList.remove('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');},true),rubber=button('지우개',()=>{erase=true;rubber.classList.add('tool-selected');pen.classList.remove('tool-selected');rubber.setAttribute('aria-pressed','true');pen.setAttribute('aria-pressed','false');},true);pen.classList.add('tool-selected');pen.setAttribute('aria-pressed','true');rubber.setAttribute('aria-pressed','false');tools.append(pen,rubber,button('실행 취소',()=>{if(strokes.length)redo.push(strokes.pop());paint(c,strokes);changed();},true),button('다시 실행',()=>{if(redo.length)strokes.push(redo.pop());paint(c,strokes);changed();},true),button('전체 지우기',()=>{if(confirm('계산 공간을 지울까요?')){strokes.splice(0);redo=[];paint(c,strokes);changed();}},true));parent.append(tools,box);let point=e=>{let r=c.getBoundingClientRect();return [Math.round((e.clientX-r.left)/r.width*10000)/10000,Math.round((e.clientY-r.top)/r.height*10000)/10000];};c.onpointerdown=e=>{if(closing||submitFlight||finalWanted||exam?.submitted||active!==null)return;c.setPointerCapture(e.pointerId);active=e.pointerId;redo=[];strokes.push({erase,points:[point(e)]});paint(c,strokes);changed();};c.onpointermove=e=>{if(closing||submitFlight||finalWanted||exam?.submitted||active!==e.pointerId)return;strokes.at(-1).points.push(point(e));paint(c,strokes);if(Date.now()-lastPointSave>500){lastPointSave=Date.now();changed();}};c.onpointerup=c.onpointercancel=e=>{if(active===e.pointerId){active=null;changed();}};paint(c,strokes);}
+function renderQuestion(){clear();let q=exam.questions[index],w=work[index],s=section(),bar=el('div');bar.className='bar';let status=el('span',dirty?'기기에 임시 저장':'자동 저장');status.id='status';status.className='muted';bar.append(el('h2',exam.title),status);s.append(bar,el('p',exam.instruction));if(conflict){let c=el('div');c.className='submit-error';c.append(el('p','서버와 기기 답안이 다릅니다. 자동 저장을 중단했습니다.'),button('답안 충돌 확인',resolveConflict,true));s.append(c);}let nav=el('div');nav.className='tabs';exam.questions.forEach((_,i)=>{let b=button(String(i+1),()=>{index=i;renderQuestion();},i!==index);if(i===index)b.classList.add('active');if(work[i].answers.every(x=>x.trim()))b.classList.add('done');nav.append(b);});s.append(nav);let split=el('div');split.className='split';let left=el('div'),right=el('div');left.className=right.className='panel';left.append(el('h3',`${q.number}. ${q.prompt}`));addImages(left,q);q.units.forEach((unit,j)=>{let row=el('div');row.className='answer';let i=el('input');i.inputMode='decimal';i.placeholder='숫자 입력';i.value=w.answers[j]||'';i.oninput=()=>{w.answers[j]=i.value;changed();};row.append(el('strong',q.units.length>1?`답 (${j+1})`:'답'),i,el('span',unit));left.append(row);});workspace(s,left,right,'계산 공간');canvas(right,w.strokes);let text=el('textarea');text.placeholder='키보드로 풀이를 입력해도 됩니다.';text.value=w.text;text.oninput=()=>{w.text=text.value;changed();};let typing=el('details');typing.className='typing-work';typing.open=!!w.text;typing.append(el('summary','키보드로 풀이 입력'),text);right.append(typing);split.append(left,right);s.append(split);let foot=el('div');foot.className='bar exam-footer';let prev=button('← 이전',()=>{index--;renderQuestion();},true),next=button('다음 →',()=>{index++;renderQuestion();});prev.disabled=index===0;next.disabled=index===exam.questions.length-1;foot.append(prev,next,button('답안 백업',backupDraft,true),button('백업 가져오기',importDraft,true),button('목록',home,true),button('최종 제출',async()=>{let n=work.filter(w=>w.answers.some(a=>!a.trim())).length;if(confirm((n?`미완료 문항 ${n}개가 있습니다. `:'')+'제출하면 수정할 수 없습니다. 제출할까요?'))await save(true);}));s.append(foot);}
 async function report(e){
   clear();const v=view;let s=section();s.className='report-section';
   let heading=el('div');heading.className='bar';let intro=el('div');intro.append(el('h2',e.title.replace(/_/g,' ')+' · 평가 결과'),el('p',session.name));heading.append(intro);let actions=el('div');actions.append(button('새로고침',()=>report(e),true),button('목록',home,true));heading.append(actions);s.append(heading);
@@ -315,18 +365,15 @@ async function reportWork(e,r){
 }
 
 async function pollExamStatus(){
-  if(statusBusy||submitFlight||session?.role!=='student'||!exam||exam.submitted||!eid)return;
-  const id=eid,token=session.token;statusBusy=true;
-  try{
-    const st=await rpc('status',{t:token,eid:id});
-    if(!sameExam(id,token)||exam.submitted||submitFlight)return;
-    if(st.submitted&&Array.isArray(st.result)){acceptSubmitted(st,localKey(),dirty||!!localStorage.getItem(localKey()));return;}
-    if(st.closing_at){closing=true;clearTimeout(timer);stash();dirty=true;await save(true);}
-    else if(!st.distributed){setSaveStatus('배포 일시 중지 · 답안은 기기에 임시 저장','error');}
-  }catch(e){/* Autosave and submission retry retain the draft. */}
-  finally{statusBusy=false;}
+ if(statusBusy||submitFlight||session?.role!=='student'||!exam||exam.submitted||!eid)return;
+ const id=eid,token=session.token,ep=epoch;statusBusy=true;
+ try{
+  const st=await rpc('status',{t:token,eid:id});if(!sameExam(id,token,ep)||exam.submitted||submitFlight)return;
+  if(st.submitted&&Array.isArray(st.result)){acceptSubmitted(st,dirty||!!pendingRequest||finalWanted);return;}
+  if(st.closing_at){closing=true;cancelTimer();stash();await save(true);}
+  else if(!st.distributed)setSaveStatus('배포 중지 · 기기 답안 보존','error');
+ }catch(e){}finally{statusBusy=false;}
 }
-async function statusLoop(){try{if(session?.role==='student'&&exam&&!exam.submitted)await pollExamStatus();}finally{setTimeout(statusLoop,2800+Math.random()*1000);}}
-setTimeout(statusLoop,Math.random()*1200);
-
-window.addEventListener('online',()=>{if(dirty&&exam&&!exam.submitted){if(closing)save(true).catch(()=>{});else scheduleSave(300+Math.random()*1000);}});window.addEventListener('pagehide',()=>{if(dirty&&exam)stash();});try{session=JSON.parse(sessionStorage.getItem('ma_session'));}catch{}if(session)home().catch(()=>{session=null;sessionStorage.removeItem('ma_session');login();});else login();
+async function statusLoop(){try{if(session?.role==='student'&&exam&&!exam.submitted)await pollExamStatus();}finally{setTimeout(statusLoop,8500+Math.random()*2500);}}
+setTimeout(statusLoop,Math.random()*3000);
+window.addEventListener('online',()=>{if(dirty&&exam&&!exam.submitted){if(closing||finalWanted)save(true).catch(()=>{});else scheduleSave(1000+Math.random()*3000);}});window.addEventListener('pagehide',()=>{if(exam&&!exam.submitted)stash();});document.addEventListener('visibilitychange',()=>{if(document.hidden&&exam&&!exam.submitted)stash();});try{session=JSON.parse(sessionStorage.getItem('ma_session'));}catch{}if(session)home().catch(()=>{session=null;sessionStorage.removeItem('ma_session');login();});else login();

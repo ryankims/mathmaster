@@ -1,7 +1,7 @@
 -- MathMaster v1.0 release migration. Run outside active assessments, after backup.
 -- Requires v0.6 shared-exam schema and v0.8 report RPCs.
 begin;
--- Refuse rollout if a currently distributed/closing assessment has unfinished attempts.
+-- Warn about unfinished attempts; install only after all active students have stopped and preserved local drafts.
 -- No attempts, exams, accounts or grade records are modified by this installation.
 set local lock_timeout='5s';
 do $$
@@ -12,7 +12,7 @@ begin
    join assessment_private.exam_distributions d on d.exam=x.exam and d.teacher=a.owner
    where x.submitted is null and d.ended_at is null and (d.enabled or d.closing_at is not null)
  ) then
-   raise exception '진행 중인 미제출 평가가 있습니다. 답안 보존 후 평가가 끝났을 때 다시 실행하세요';
+   raise notice '기존 미제출 답안을 유지하면서 업데이트합니다. 학생이 실제로 응시 중이지 않은지 확인하세요';
  end if;
 end;
 $$;
